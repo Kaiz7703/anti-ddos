@@ -1,0 +1,23 @@
+# Probe QUA DUT — đây là chuỗi sức khoẻ dùng để tính TTM/TTR.
+modules:
+  http_health:
+    prober: http
+    timeout: 2s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      preferred_ip_protocol: ip4
+      fail_if_body_not_matches_regexp: ["ok"]
+
+  # Phân biệt "DUT chặn có cấu trúc (429/503)" với "timeout/drop câm".
+  http_any_status:
+    prober: http
+    timeout: 2s
+    http:
+      method: GET
+      valid_status_codes: [200, 429, 503]
+      preferred_ip_protocol: ip4
+
+  tcp_connect:
+    prober: tcp
+    timeout: 2s

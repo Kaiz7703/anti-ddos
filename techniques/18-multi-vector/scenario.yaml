@@ -1,0 +1,21 @@
+# 18 — Multi-vector. Hai cong cu, hai may, CHAY SONG SONG.
+#
+# ⭐ Gia tri nam o PHEP SO SANH voi 11-http-post-flood va 01-syn-flood chay rieng.
+#    Chay ky thuat nay ma bo hai cai kia thi ket qua KHONG dien giai duoc.
+#
+# Bang thong tong: 425 (POST) + 2,6 (SYN) + 5,9 (legit) ≈ 434 Mbps = 43% link ✅
+vectors:
+  - id: E1-multi-vector
+    category: MULTI
+    group: mixed
+    priority: P1
+    tools:
+      - tool: vegeta
+        params: {mode: post, body_bytes: 1024, keepalive: true, max_workers: 60000}
+        step_multiple: 0.5        # 25.000 rps — KHONG phai 1.0x: 1.0x = 85% link
+        hosts: [n1_generator, n4_generator2]
+      - tool: hping3
+        params: {vector: syn_flood, port: 80, spoof: rand}
+        step_pps: 5000            # du de kich hoat chong-SYN, du nho de khong chiem link
+        hosts: [n5_packet]
+    note: "POST flood (CPU proxy-path) + SYN flood (CPU packet-path) dong thoi. Tim hien tuong CHIA SE CPU."

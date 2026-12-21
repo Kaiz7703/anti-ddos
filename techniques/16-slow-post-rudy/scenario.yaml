@@ -1,0 +1,15 @@
+# 16 — Slow POST (RUDY). Khac 15-slowloris dung mot co (-B thay vi -H),
+# nhung co che PHONG THU de chan hai cai HOAN TOAN KHAC NHAU:
+#   Slowloris chan boi ReadHeaderTimeout
+#   RUDY      KHONG chan duoc boi ReadHeaderTimeout (header da xong)
+#
+# Chay CA HAI roi doi chieu — do moi la phat hien chinh.
+vectors:
+  - id: B2-slow-post
+    category: SLOW
+    group: low-and-slow
+    priority: P0
+    tool: slowhttptest
+    params: {vector: slow_post, post_path: /api/post}
+    ramp_sockets: [1000, 5000, 10000]
+    note: "Phai nham endpoint THAT SU doc body (/api/post). Nham endpoint chi-GET -> ky thuat vo hieu."

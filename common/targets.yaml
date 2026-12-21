@@ -1,0 +1,134 @@
+# ============================================================================
+# Mục tiêu & hồ sơ DUT — bài test anti-DDoS mốc 500 rps
+# ============================================================================
+
+# --- CHỐT AN TOÀN (phải true mới chạy LIVE) ---
+authorized: false            # đã có uỷ quyền bằng văn bản?
+isolated_confirmed: false    # đã xác nhận mạng cô lập, KHÔNG route ra internet?
+
+# ============================================================================
+# HỒ SƠ DUT
+# ============================================================================
+dut_profile:
+  # --- HAI TRỤC RATING ĐỘC LẬP (datasheet) — KHÔNG ĐƯỢC TRỘN ---
+  mitigation_rated_rps: 50000   # traffic TẤN CÔNG hấp thụ/drop được  → trục RAMP
+  legit_rated_rps: 500          # traffic HỢP LỆ proxy về origin      → mẫu số Capacity Retention
+  scale: 1                      # chỉ co giãn TRỤC TẤN CÔNG, không đụng trục legit
+
+  # Tỉ lệ 100:1 là hợp lý: drop một gói thì rẻ, forward + inspect một request thì đắt.
+  # Câu hỏi trung tâm của cả bài test:
+  #   "Ở X × 50.000 rps tấn công, DUT còn phục vụ được bao nhiêu trong 500 rps hợp lệ?"
+  #
+  #   bậc tấn công   rps      so với 50k
+  #   0.10x           5.000
+  #   0.25x          12.500
+  #   0.50x          25.000
+  #   0.75x          37.500
+  #   1.00x          50.000   ← mức cam kết
+  #   1.25x          62.500   ← trần link 1G của lab (xem README.md ở gốc)
+
+  mode: proxy                # proxy | l3-inline
+  iface_speed_gbps: 1
+  tls: false
+
+  # --- ĐO THẬT Ở BƯỚC 0 (scripts/00-measure-ceiling.sh) — để null tới khi đo xong ---
+  measured_mitigation_rps: null   # trần hấp thụ tấn công thật
+  measured_legit_rps: null        # ⭐ trần legit SẠCH — mẫu số thật của Capacity Retention (F1 đo)
+  measured_cps: null
+  measured_concurrent: null
+  measured_pps: null
+  cpu_at_break_pct: null
+  break_status_code: null         # 429 | 503 | timeout | reset
+
+# ============================================================================
+# WORKLOAD MIX — đổi mix là đổi chi phí mỗi request 3–10×, phải ghi vào báo cáo
+# ============================================================================
+workload:
+  profile: vendor            # vendor (kiểm chứng datasheet) | production (ra quyết định)
+  get_pct: 70
+  post_pct: 30
+  post_body_bytes: 1024      # ⬇️ 4096 → 1024: ở 50.000 rps tấn công, body 4KB cần
+                             # 1,8 Gbps CHỈ riêng chiều request ⇒ bão hoà link 1G và
+                             # bạn đang đo link, không đo DUT. 1KB vẫn giữ nguyên tính
+                             # bất đối xứng (buffer + parse + ruleset trên từng param).
+                             # Muốn giữ 4KB ở bậc ≥0.5× ⇒ phải có 10G.
+  post_content_type: application/json
+  response_bytes: 512
+  keepalive: true
+
+# ============================================================================
+# LAB — nguồn sự thật: common/lab.env
+# ============================================================================
+lab:
+  link_gbps: 1
+  segment_client: "10.99.1.0/24"      # N1, N2, N5 + VIP cua DUT
+  segment_origin: "10.99.2.0/24"      # N3
+  nodes:
+    n1_generator:  {ip: "10.99.1.11", role: "vegeta #1 (L7, 31.250 rps)",    cpu: null, ram_gb: null}
+    n4_generator2: {ip: "10.99.1.14", role: "vegeta #2 (L7, 31.250 rps)",    cpu: null, ram_gb: null}
+    n5_packet:     {ip: "10.99.1.12", role: "hping3 HOAC slowhttptest",      cpu: null, ram_gb: null}
+    n2_controller: {ip: "10.99.1.13", role: "main.py + k6 + prometheus",     cpu: null, ram_gb: null}
+    n3_origin:     {ip: "10.99.2.10", role: "origin.go + node_exporter",     cpu: null, ram_gb: null}
+  # cpu/ram_gb = null ⇒ CHUA DIEN. Dien so that truoc khi tin bang headroom o README.md goc.
+
+# ============================================================================
+# ĐÍCH
+# ============================================================================
+dut: "10.99.1.10"                                  # IP - cho hping3/scapy (L3/L4)
+dut_url: "http://10.99.1.10"                       # URL - cho vegeta/k6/slowhttptest (L7)
+backend_bypass: "10.99.2.10:8080"                  # đường thẳng tới origin (reference)
+origin_stats_url: "http://10.99.2.10:8080/stats"   # ⭐ đếm arrived → drop-ratio
+origin_reset_url: "http://10.99.2.10:8080/reset"
+
+endpoints:
+  health:   "/health"        # legit probe + blackbox (nhẹ nhất)
+  static:   "/static"        # GET flood
+  cache:    "/cache"         # cache-busting (?rnd=)
+  post:     "/api/post"      # POST flood — origin ĐỌC HẾT body
+  slow:     "/slow"          # ép queue/timeout
+
+# ============================================================================
+# ATTACKER
+# ============================================================================
+attacker_iface: "eth0"
+nic_ceiling_pps: null        # ← điền từ Bước 0 §4, đừng tin số danh nghĩa
+origin_ceiling_rps: null     # ← điền từ Bước 0 §1
+ip_alias_count: 48           # = peak_cps / 1.075 (64.511 port ÷ 60s TIME_WAIT)
+# A4 CPS flood ở 1.0× = 50.000 CPS ⇒ 50.000/1.075 = 47 alias. Chia đôi cho 2
+# generator: 24 alias mỗi node (prep-attacker.sh <iface> 24 <prefix-segment-client>).
+
+# --- chặn in-flight nổ: KHÔNG được bỏ, nếu không generator OOM trước DUT ---
+vegeta_timeout_sec: 2
+vegeta_max_workers: 60000    # MỖI generator. 25.000 rps × 2s timeout = 50.000 in-flight
+                             # ⇒ ~1,25 GB RAM. Bỏ cap này thì generator OOM TRƯỚC DUT
+                             # và bạn kết luận nhầm là DUT chịu được.
+
+# ============================================================================
+# THỜI GIAN
+# ============================================================================
+dwell_sec: 60
+warmup_sec: 0                # >0 nếu DUT có learning/baseline
+recovery_timeout_sec: 120
+
+# ============================================================================
+# GIÁM SÁT (backend/docker-compose.yml)
+# ============================================================================
+prometheus:
+  # Prometheus + blackbox chạy trên N2, CÙNG máy với main.py (profile `monitor`).
+  # Probe phải phát từ phía TRƯỚC DUT — xem README.md ở gốc, mục Topology.
+  url: "http://127.0.0.1:9090"
+  # ⭐ health_query dùng blackbox probe QUA DUT — đây là chuỗi nuôi TTM/TTR
+  health_query: 'probe_success{job="blackbox_dut"}'
+  health_up_value: 1
+  metrics:
+    origin_arrived_rate: 'rate(origin_requests_total[15s])'
+    origin_concurrent:   'origin_concurrent'
+    origin_post_rate:    'rate(origin_post_total[15s])'
+    backend_cpu_pct:     '100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[15s]))*100)'
+    rx_drop_pps:         'rate(node_network_receive_drop_total[15s])'
+    conntrack_count:     'node_nf_conntrack_entries'
+    # chứng minh origin còn sống khi DUT gãy → quy kết đúng hop
+    bypass_alive:        'probe_success{job="blackbox_bypass"}'
+
+# --- kill-switch lớp cứng (tuỳ chọn) ---
+hard_killswitch_cmd: ""      # vd: "ssh lab-switch 'interface eth5; shutdown'"

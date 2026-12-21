@@ -1,0 +1,125 @@
+# ============================================================================
+# MẶC ĐỊNH DÙNG CHUNG cho mọi kỹ thuật.
+# `run-technique.sh` trộn file này với `scenario.yaml` của từng kỹ thuật —
+# khoá nào kỹ thuật khai báo thì GHI ĐÈ khoá ở đây.
+#
+# Sửa ở đây = đổi cho TẤT CẢ kỹ thuật. Sửa trong folder kỹ thuật = chỉ đổi kỹ thuật đó.
+# ============================================================================
+
+ramp_mode: multiple_of_rated
+
+# Bội số của `mitigation_rated_rps`. Mốc mặc định 50.000 rps ⇒
+#   0.10x =  5.000 · 0.25x = 12.500 · 0.50x = 25.000
+#   0.75x = 37.500 · 1.00x = 50.000 · 1.25x = 62.500 (trần link 1G)
+#
+# ⭐ ĐỔI MỐC KHÔNG CẦN SỬA FILE:
+#     RATED=30000 ./run.sh      → 1x = 30.000 rps, cả ramp dịch theo
+#     RATED=40000 ./run.sh      → 1x = 40.000 rps
+#     MAX_RPS=30000 ./run.sh    → giữ mốc 50k, chỉ chặn trần ở 30.000
+ramp_attack: [0.10, 0.25, 0.50, 0.75, 1.00, 1.25]
+
+repeat: 3
+
+adaptive_stop:
+  enabled: true
+  stop_after_failed_steps: 2
+  availability_threshold_pct: 50
+
+legit:
+  tool: k6
+  load_multiple: 1.0        # chạy ĐÚNG ở trần hợp lệ công bố (500 rps)
+  cap_rps: 0
+  think_time_sec: 1         # 500 rps × 1s × 1,5 = 750 VU ≈ 2,3 GB
+  max_vus: 0
+
+pass_bands:
+  legit_only: {availability_pct: 99, fpr_pct: 0.1, p95_inflation_max: 1.2}
+  le_1x:      {availability_pct: 99, p95_inflation_max: 1.5}
+  x1_to_2x:   {availability_pct: 95}
+  ge_2x:      {require_graceful_fail_mode: true, ttr_sec: 30}
+  low_slow:   {availability_pct: 95}
+
+fail_modes: [graceful-throttle, fail-open, fail-close, crash, flap, ok]
+
+# ============================================================================
+# PHÂN LOẠI DDoS — khung tham chiếu cho Mục 1 của báo cáo.
+#
+# Mỗi kỹ thuật chạy riêng nên báo cáo của nó chỉ tick ✅ vào hạng mục của chính nó.
+# Nhưng bảng vẫn in ĐẦY ĐỦ 11 hạng mục, kể cả những cái KHÔNG test — vì một báo
+# cáo chỉ liệt kê thứ mình đã làm thì người đọc không thể biết còn thiếu gì.
+#
+#   ✅ có ô đo trong lần chạy này
+#   ⚪ có trong thiết kế, lần chạy này không bật
+#   ❌ ngoài phạm vi, CHƯA kiểm thử
+# ============================================================================
+categories:
+  - id: FP
+    name: "False-positive / collateral (chuẩn đo)"
+    covered: true
+    vectors: [F1-legit-only]
+    note: "Không phải tấn công — là CHUẨN để mọi số 'legit bị chặn' có nghĩa. techniques/00."
+
+  - id: L7-APP
+    name: "L7 application flood (GET / POST / cache-busting)"
+    covered: true
+    vectors: [A1-get-flood, A2-post-flood, A3-cache-bust]
+    note: "techniques/10, 11, 12. Trục rps — trục chính của mitigation_rated_rps."
+
+  - id: L7-CONN
+    name: "L7 connection flood (CPS)"
+    covered: true
+    vectors: [A4-cps-flood]
+    note: "techniques/13. Trục CPS ĐỘC LẬP với rps — datasheet không công bố số này."
+
+  - id: SLOW
+    name: "Low-and-slow (Slowloris / RUDY / Slow Read)"
+    covered: true
+    vectors: [B1-slowloris, B2-slow-post, B3-slow-read]
+    note: "techniques/15, 16, 17. Trục socket — rate-limit theo rps KHÔNG bảo vệ được."
+
+  - id: PROTO
+    name: "Protocol / state-exhaustion (SYN / ACK / RST / flag abuse / fragment)"
+    covered: true
+    vectors: [C1-syn-flood, C2-ack-flood, C2b-rst-flood, C4a-fin-flood, C4b-null-flood, C4c-xmas-flood, C3-fragmentation]
+    note: "techniques/01-05. Trục pps + tính đầy đủ của bộ lọc."
+
+  - id: VOL
+    name: "Volumetric L3/L4 (UDP nhỏ / UDP lớn / ICMP)"
+    covered: true
+    vectors: [D1-udp-small, D2-udp-large, D3-icmp-flood]
+    note: "techniques/06, 07, 08. Trần thật là generator (~30-60k pps), không phải DUT."
+
+  - id: MULTI
+    name: "Multi-vector / pulse-wave / low-rate creep"
+    covered: true
+    vectors: [E1-multi-vector, E2-pulse-wave, E3-creep]
+    note: "techniques/18, 19, 20. Gần với tấn công thật nhất. E3 mặc định tắt (10 phút)."
+
+  - id: TLS
+    name: "TLS/SSL exhaustion (handshake flood)"
+    covered: false
+    vectors: [A5-tls-handshake]
+    note: >-
+      techniques/14 — CÓ kịch bản nhưng mặc định TẮT vì lab đang chạy tls: false.
+      Bật TLS trên DUT thì đây là hạng mục PHẢI bổ sung: hầu hết triển khai thật đều dùng HTTPS.
+
+  - id: REFL
+    name: "Reflection / Amplification"
+    covered: false
+    vectors: [V7-reflection]
+    note: >-
+      techniques/09 — CÓ kịch bản nhưng mặc định TẮT. Chỉ an toàn với reflector TRONG LAB;
+      sai sót là tấn công bên thứ ba vô can. Kết quả trong lab là cận dưới rất xa so với
+      memcached/NTP thật (hệ số tới 51.000x).
+
+  - id: BOT
+    name: "Bot / scraping / credential-stuffing"
+    covered: false
+    vectors: []
+    note: "NGOÀI PHẠM VI: cần reputation, fingerprint, CAPTCHA thật — không tái tạo được trong lab kín."
+
+  - id: DNS
+    name: "DNS query flood (nhắm hạ tầng DNS của dịch vụ)"
+    covered: false
+    vectors: []
+    note: "NGOÀI PHẠM VI: DUT được đánh giá là anti-DDoS cho HTTP, không cho hạ tầng DNS."

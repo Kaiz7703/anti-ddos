@@ -1,0 +1,19 @@
+# 09 — Reflection / Amplification. ⚠️ MAC DINH TAT.
+#
+# ⛔ CHI chay khi: lab co lap VAT LY + reflector TRONG LAB + co uy quyen van ban.
+#    Chay voi reflector cong cong = tan cong ben thu ba vo can.
+#
+# De bat: doi enabled: true VA dien dung reflector/victim ben duoi.
+vectors:
+  - id: V7-reflection
+    category: REFL
+    group: volumetric
+    priority: P3
+    enabled: false                     # ⛔ rao can co y — doi bang tay
+    tool: scapy
+    params:
+      vector: reflection
+      reflector: "10.99.1.20"          # ⚠️ PHAI la may TRONG LAB cua ban
+      victim: "10.99.1.1"              # ⚠️ PHAI la DUT cua ban
+    ramp_pps: [500, 2000]
+    note: "Do HE SO KHUECH DAI (byte nhan / byte gui), khong phai do volume. Ket qua la can duoi."

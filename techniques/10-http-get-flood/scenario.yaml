@@ -1,0 +1,19 @@
+# 10 — HTTP GET flood. KY THUAT CHINH cua bo test: moc 50.000 rps cua datasheet
+# gan nhu chac chan duoc do bang chinh loai traffic nay.
+#
+# RATED=30000 ./run.sh   -> moc 1x = 30.000 rps
+# MAX_RPS=35000 ./run.sh -> giu moc 50k, chan tran 35.000
+vectors:
+  - id: A1-get-flood
+    category: L7-APP
+    group: application
+    priority: P0
+    tool: vegeta
+    ramp: multiple_of_rated
+    params:
+      mode: get
+      keepalive: true
+      timeout_sec: 2
+      max_workers: 60000        # BAT BUOC: 50k rps x 2s = 100k req dang bay ≈ 2,5 GB
+    split_hosts: [n1_generator, n4_generator2]
+    note: "Bac 1.25x = 60% link 1G. Bang ge_2x (>=100k rps) KHONG do duoc tren 1G — ghi vao bao cao."

@@ -1,0 +1,12 @@
+# 02 — ACK flood. Chỉ spoof rand: IP nguồn thật không cho thêm thông tin
+# vì gói vốn đã không thuộc kết nối nào.
+vectors:
+  - id: C2-ack-flood
+    category: PROTO
+    group: protocol
+    priority: P2
+    tool: hping3
+    params: {vector: ack_flood, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [1000, 5000, 10000, 20000]
+    note: "No CPU tra cuu bang trang thai, khong no bang nhu SYN. SYN cookie khong giup gi."

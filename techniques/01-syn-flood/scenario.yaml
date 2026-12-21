@@ -1,0 +1,11 @@
+# 01 — SYN flood. Ramp theo pps TUYỆT ĐỐI (RATED/MAX_RPS không áp dụng).
+vectors:
+  - id: C1-syn-flood
+    category: PROTO
+    group: protocol
+    priority: P1
+    tool: hping3
+    params: {vector: syn_flood, port: 80}
+    spoof_matrix: [none, rand, "subnet:10.99.0.0/16"]
+    ramp_pps: [1000, 2000, 5000, 10000, 20000]
+    note: "Ramp MỊN từ 1k pps: 10k pps đã vượt xa điểm gãy của DUT cỡ này."

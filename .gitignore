@@ -1,0 +1,21 @@
+# Ket qua chay — sinh ra moi lan test, khong dua vao repo
+results/
+ceiling-*.md
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Cau hinh rieng cua tung lab (CHUA IP that cua moi trien khai)
+# Bo comment hai dong duoi neu lab cua ban dung IP khong duoc phep cong khai:
+# common/lab.env
+# common/targets.yaml
+
+# He dieu hanh / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,41 @@
+# Chạy trên N2 (cùng máy với blackbox) — xem common/origin/README.md mục 2.
+# scrape_interval 1s: TTM/TTR cần độ phân giải 1s, scrape 15s là vô dụng.
+#
+# ⚠️ ĐỔI IP cho đúng lab của bạn (nguồn: common/lab.env):
+#     10.99.2.10 = N3 origin   ·   10.99.1.10 = DUT VIP
+global:
+  scrape_interval: 1s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # Bộ đếm arrived của origin → drop-ratio.  (N3, qua đường BYPASS)
+  - job_name: origin
+    static_configs: [{targets: ["10.99.2.10:8080"]}]
+
+  # CPU / NIC / conntrack của N3.
+  - job_name: node
+    static_configs: [{targets: ["10.99.2.10:9100"]}]
+
+  # --- Probe QUA DUT: chuỗi probe_success nuôi TTM/TTR ---
+  - job_name: blackbox_dut
+    metrics_path: /probe
+    params: {module: [http_health]}
+    static_configs:
+      - targets:
+          - http://10.99.1.10/health        # ← DUT VIP
+    relabel_configs:
+      - {source_labels: [__address__], target_label: __param_target}
+      - {source_labels: [__param_target], target_label: instance}
+      - {target_label: __address__, replacement: 127.0.0.1:9115}
+
+  # --- Probe BYPASS: chứng minh origin vẫn sống khi DUT gãy (quy kết đúng hop) ---
+  - job_name: blackbox_bypass
+    metrics_path: /probe
+    params: {module: [http_health]}
+    static_configs:
+      - targets:
+          - http://10.99.2.10:8080/health   # ← thẳng origin, KHÔNG qua DUT
+    relabel_configs:
+      - {source_labels: [__address__], target_label: __param_target}
+      - {source_labels: [__param_target], target_label: instance}
+      - {target_label: __address__, replacement: 127.0.0.1:9115}

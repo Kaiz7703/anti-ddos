@@ -1,0 +1,22 @@
+# 14 — TLS handshake flood. ⚠️ MAC DINH TAT (lab hien tai co tls: false).
+#
+# De bat: dut_profile.tls: true + dut_url sang https:// + doi enabled: true o day.
+#
+# Ramp THAP hon han cac ky thuat L7 khac: bat tay TLS dat cho CA HAI phia,
+# day cao hon thi N1/N4 gay truoc DUT.
+vectors:
+  - id: A5-tls-handshake
+    category: TLS
+    group: application
+    priority: P2
+    enabled: false
+    tool: vegeta
+    ramp: multiple_of_rated
+    ramp_multiples: [0.05, 0.10, 0.25]
+    params:
+      mode: get
+      keepalive: false          # moi request = mot bat tay TLS day du
+      timeout_sec: 3            # cao hon GET flood: bat tay ton thoi gian
+      max_workers: 30000
+    split_hosts: [n1_generator, n4_generator2]
+    note: "Can duoi: thc-ssl-dos (renegotiation) manh hon. Ghi bo ma hoa da thuong luong vao bao cao."

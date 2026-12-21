@@ -1,0 +1,16 @@
+# 17 — Slow Read. Bien the NGUOC CHIEU: request binh thuong, DOC phan hoi cuc cham.
+#
+# Kho chan nhat trong ba bien the: doc cham la HANH VI HOP LE cua TCP flow control,
+# trong y het mang di dong kem. Chan bang luat don gian se chan nham nguoi that.
+#
+# ⚠️ Phai nham endpoint tra NHIEU DU LIEU (/static?size=65536).
+#    Nham /health (3 byte) -> khong co gi ket trong buffer -> ky thuat vo hieu.
+vectors:
+  - id: B3-slow-read
+    category: SLOW
+    group: low-and-slow
+    priority: P1
+    tool: slowhttptest
+    params: {vector: slow_read, path: "/static?size=65536"}
+    ramp_sockets: [1000, 5000, 10000]
+    note: "Lot o day ma chan duoc 15+16 la ket qua PHO BIEN (thieu WriteTimeout). Van phai ghi vao bao cao."

@@ -1,0 +1,11 @@
+# 03 — RST flood. Ngan hon ACK flood: hieu ung cat ket noi xuat hien som.
+vectors:
+  - id: C2b-rst-flood
+    category: PROTO
+    group: protocol
+    priority: P2
+    tool: hping3
+    params: {vector: rst_flood, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [1000, 5000, 10000]
+    note: "Doc status_breakdown cua legit tim 'connection reset' — do moi la phat hien chinh."

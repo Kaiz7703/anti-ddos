@@ -1,0 +1,15 @@
+# 15 — Slowloris. P0 — re nhat de chay, kha nang ha DUT cao nhat.
+#
+# ⭐ Mot DUT gioi han o 50.000 rps KHONG duoc bao ve gi truoc ky thuat nay:
+#    rate-limit dem request/giay, con Slowloris gui gan nhu KHONG co request nao.
+#
+# Don vi la SO SOCKET, khong phai rps. Dung RAMP_SOCKETS de doi moc.
+vectors:
+  - id: B1-slowloris
+    category: SLOW
+    group: low-and-slow
+    priority: P0
+    tool: slowhttptest
+    params: {vector: slowloris, path: /health}
+    ramp_sockets: [1000, 5000, 10000]
+    note: "10.000 socket ≈ 100 MB RAM, <1 core tren N5. Can ulimit -n >= 65535."

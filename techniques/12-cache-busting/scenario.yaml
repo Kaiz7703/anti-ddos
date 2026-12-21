@@ -1,0 +1,19 @@
+# 12 — Cache-busting. Moi request mot URL moi -> cache hit = 0%,
+# moi request di toi tan origin.
+#
+# Chay o che do shell (-lazy + stdin): file targets tinh KHONG the sinh URL moi
+# moi request, ma do chinh la toan bo ky thuat.
+vectors:
+  - id: A3-cache-bust
+    category: L7-APP
+    group: application
+    priority: P1
+    tool: vegeta
+    ramp: multiple_of_rated
+    params:
+      mode: cache
+      keepalive: true
+      timeout_sec: 2
+      max_workers: 60000
+    split_hosts: [n1_generator, n4_generator2]
+    note: "So so request TOI ORIGIN voi 10-http-get-flood o cung 25.000 rps — chenh lech = muc phu thuoc cache."

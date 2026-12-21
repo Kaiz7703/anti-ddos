@@ -1,0 +1,11 @@
+# 05 — IP fragmentation. scapy (KHONG phai hping3): can random IP.id moi goi,
+# hping3 khong lam duoc, va IP.id co dinh lam tan cong vo hieu hoan toan.
+vectors:
+  - id: C3-fragmentation
+    category: PROTO
+    group: protocol
+    priority: P2
+    tool: scapy
+    params: {vector: fragmentation}
+    ramp_pps: [1000, 5000]
+    note: "No BO NHO (bang ghep manh), khong no bang thong. Tat gro/lro tren N5 truoc khi chay."

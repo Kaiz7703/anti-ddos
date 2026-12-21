@@ -1,0 +1,22 @@
+# 19 — Pulse wave. Bat 10s / tat 10s x 3 chu ky.
+#
+# ⭐ TRUOC KHI CHAY: giam scrape_interval cua Prometheus xuong 2s.
+#    Mac dinh 15s se BO SOT HOAN TOAN nhip 10s va ky thuat nay thanh vo nghia.
+#
+# rate_multiple 1.25 (KHONG phai 2.0): 2.0x = 100.000 rps = 1,18 Gbps > link 1G.
+# Muc dich la VUOT NGUONG KICH HOAT, khong can bien do lon.
+vectors:
+  - id: E2-pulse-wave
+    category: MULTI
+    group: mixed
+    priority: P1
+    tool: vegeta
+    params:
+      mode: post
+      body_bytes: 1024
+      keepalive: true
+      max_workers: 60000
+    pattern: {on_sec: 10, off_sec: 10, cycles: 3}
+    rate_multiple: 1.25
+    split_hosts: [n1_generator, n4_generator2]
+    note: "Tim: TTM lan 2 khac lan 1? availability trong giai doan TAT co phuc hoi? fail-mode = flap?"

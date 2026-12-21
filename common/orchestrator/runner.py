@@ -1,0 +1,399 @@
+"""Runner — điều phối ma trận vector × spoof × bậc × repeat.
+
+Khác bộ gốc:
+  1. Ramp theo BỘI SỐ của rated_effective (ramp.py), không phải pps tuyệt đối.
+  2. Chạy ĐƯỢC NHIỀU ADAPTER SONG SONG (E1 multi-vector) — bộ gốc chỉ 1 adapter/ô.
+  3. Có pattern pulse-wave (E2) — bật/tắt tấn công trong lúc legit vẫn chạy.
+  4. Đo drop-ratio từ bộ đếm origin (nguồn #6 bộ gốc thiếu).
+  5. Guard rig-health: ô đo tự đánh dấu vô hiệu khi generator mới là thủ phạm.
+  6. Chấm theo BĂNG TẢI, không một ngưỡng duy nhất.
+"""
+from __future__ import annotations
+import threading
+import time
+from datetime import datetime, timezone
+
+from .adapters.hping3 import Hping3Adapter
+from .adapters.k6 import K6Adapter
+from .adapters.scapy_gen import ScapyAdapter
+from .adapters.slowhttptest import SlowHttpTestAdapter
+from .adapters.vegeta import VegetaAdapter
+from .killswitch import KillSwitch
+from .metrics.collector import VictimSampler, measure_recovery
+from .metrics.origin import OriginCounter, drop_ratio
+from .metrics.prometheus import PrometheusClient
+from .metrics.rig_health import assess
+from .metrics.sender import sample_tx
+from .ramp import (AdaptiveStop, band_of, expand_spoof_matrix, legit_rated,
+                   mitigation_rated, resolve_legit_ramp,
+                   resolve_l7_ramp, resolve_pps_ramp)
+
+_ADAPTERS = {
+    "hping3": Hping3Adapter,
+    "vegeta": VegetaAdapter,
+    "slowhttptest": SlowHttpTestAdapter,
+    "scapy": ScapyAdapter,
+    "k6": K6Adapter,
+}
+
+
+# L7 adapter cần URL có scheme; L3/L4 adapter cần IP trần.
+_L7_TOOLS = ("vegeta", "slowhttptest", "k6")
+
+
+def target_for(tool: str, targets: dict) -> str:
+    """vegeta/slowhttptest/k6 -> 'http://10.99.1.10'; hping3/scapy -> '10.99.1.10'."""
+    return targets["dut_url"] if tool in _L7_TOOLS else targets["dut"]
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def make_adapter(tool: str, dry_run: bool):
+    if tool not in _ADAPTERS:
+        raise ValueError(f"tool '{tool}' chưa có adapter")
+    return _ADAPTERS[tool](dry_run=dry_run)
+
+
+def legit_rate_for(targets: dict, scenario: dict) -> int:
+    """Tải legit chạy kèm = bội số của `legit_rated_rps` — KHÔNG phải % của trục tấn công.
+
+    Bộ cũ dùng `min(10% × rated, 500)` vì chỉ có MỘT con số rating và legit chỉ là
+    probe thụ động. Nay DUT công bố riêng trần legit (500 rps), nên legit phải chạy
+    ĐÚNG ở trần đó: đấy chính là cam kết đang được kiểm chứng.
+
+      load_multiple = 1.0  → legit 500 rps  (mặc định: ép đúng mức cam kết)
+      load_multiple = 0.5  → legit 250 rps  (nhẹ hơn, nếu N2 thiếu RAM cho k6 VU)
+    """
+    cfg = scenario.get("legit") or {}
+    base = legit_rated(targets)
+    mult = float(cfg.get("load_multiple", 1.0))
+    cap = int(cfg.get("cap_rps", 0) or 0)
+    rate = max(10, int(round(base * mult)))
+    return min(rate, cap) if cap else rate
+
+
+# --------------------------------------------------------------------------- steps
+def _cap(steps: list, targets: dict) -> list:
+    """Áp --max-rps: bỏ bậc vượt trần. CHỈ cho đơn vị rps — sockets/pps không liên quan.
+
+    Giữ lại ít nhất 1 bậc để vector không biến mất im lặng khi trần đặt quá thấp.
+    """
+    mx = targets.get("_max_rps")
+    if not mx:
+        return steps
+    mx = int(mx)
+    nums = [s for s in steps if isinstance(s, int)]
+    kept = [s for s in nums if s <= mx]
+    if not kept and nums:
+        # Mọi bậc đều vượt trần (vd E2 chỉ có DUY NHẤT một bậc 62.500 rps).
+        # KẸP xuống trần, không giữ nguyên: giữ nguyên nghĩa là phớt lờ --max-rps
+        # và vector đó vẫn bắn quá trần link.
+        kept = [mx]
+        print(f"  [--max-rps] mọi bậc đều > {mx} rps → KẸP xuống {mx} rps")
+    elif len(kept) < len(nums):
+        print(f"  [--max-rps] bỏ {len(nums) - len(kept)} bậc > {mx} rps")
+    return kept
+
+
+def steps_of(vcfg: dict, scenario: dict, targets: dict, rated: int) -> tuple[list, str]:
+    # Trục LEGIT (F1): ramp tải hợp lệ khi KHÔNG tấn công → đo trần legit sạch,
+    # tức mẫu số của Capacity Retention. Đơn vị riêng để không lẫn với trục tấn công.
+    if vcfg.get("ramp_legit"):
+        return resolve_legit_ramp(vcfg["ramp_legit"], legit_rated(targets)), "legit_rps"
+    if vcfg.get("ramp") == "multiple_of_rated":
+        # ramp_multiples riêng của vector ghi đè ramp chung — cần cho các vector
+        # bị trần LINK chặn sớm hơn (A2 POST: byte/request lớn hơn GET nhiều lần).
+        mult = (vcfg.get("ramp_multiples")
+                or scenario.get("ramp_attack")
+                or scenario.get("ramp_l7", [1.0]))
+        return _cap(resolve_l7_ramp(mult, rated), targets), "rps"
+    if vcfg.get("ramp_sockets"):
+        return [int(s) for s in vcfg["ramp_sockets"]], "sockets"
+    if vcfg.get("ramp_pps"):
+        return resolve_pps_ramp(vcfg["ramp_pps"], targets.get("nic_ceiling_pps")), "pps"
+    if vcfg.get("rate_multiple"):
+        return _cap([max(1, int(float(vcfg["rate_multiple"]) * rated))], targets), "rps"
+    if vcfg.get("tools"):
+        # E1 multi-vector: mỗi tool có step_multiple riêng. Lấy bội số LỚN NHẤT làm
+        # cường độ đại diện của ô, để ô được xếp đúng BĂNG (trước đây unit="none"
+        # ⇒ rơi hết vào ge_2x và bị chấm bằng tiêu chí quá dễ).
+        mults = [float(t["step_multiple"]) for t in vcfg["tools"] if "step_multiple" in t]
+        if mults:
+            return _cap([max(1, int(max(mults) * rated))], targets), "rps"
+    return [0], "none"
+
+
+def _attack_params(vcfg: dict, targets: dict, step, dwell: int, spoof: str | None) -> dict:
+    p = dict(vcfg.get("params") or {})
+    p.update({
+        "step": step,
+        "dwell_sec": dwell,
+        "endpoints": targets.get("endpoints", {}),
+        "timeout_sec": targets.get("vegeta_timeout_sec", 2),
+        "max_workers": targets.get("vegeta_max_workers", 30000),
+    })
+    if spoof is not None:
+        p.setdefault("spoof", spoof)
+    return p
+
+
+# --------------------------------------------------------------------------- fail-mode
+def classify_fail_mode(availability, arrived, sent, ttr, health_series) -> str:
+    """graceful-throttle | fail-open | fail-close | crash | flap | ok"""
+    if availability is None:
+        return "unknown"
+    if availability >= 95:
+        return "ok"
+    if health_series:
+        flips = sum(1 for a, b in zip(health_series, health_series[1:]) if a != b)
+        if flips >= 4:
+            return "flap"
+    if ttr is None and availability < 5:
+        return "crash"
+    if sent and arrived is not None and arrived > sent * 0.5:
+        return "fail-open"          # tấn công tràn qua DUT tới tận origin
+    if availability < 5 and (arrived or 0) == 0:
+        return "fail-close"         # DUT chặn sạch, kể cả legit
+    return "graceful-throttle"
+
+
+# --------------------------------------------------------------------------- scenario
+def run_scenario(scenario: dict, targets: dict, dry_run: bool = True,
+                 only: str | None = None, priority: str | None = None) -> list:
+    rated = mitigation_rated(targets)          # trục TẤN CÔNG
+    legit_cap = legit_rated(targets)           # trục HỢP LỆ
+    legit_rate = legit_rate_for(targets, scenario)
+
+    prom = PrometheusClient(None if dry_run else targets.get("prometheus"))
+    origin = OriginCounter(None if dry_run else targets.get("origin_stats_url"),
+                           targets.get("origin_reset_url"))
+    ks = KillSwitch(hard_cmd=targets.get("hard_killswitch_cmd", ""))
+    ks.install_signal_handlers()
+
+    legit_tool = (scenario.get("legit") or {}).get("tool", "k6")
+    legit = make_adapter(legit_tool, dry_run)
+    if not dry_run and not legit.preflight_soft():
+        print(f"  [cảnh báo] {legit_tool} không có → fallback vegeta probe "
+              f"(FPR sẽ là proxy yếu, xem k6.py)")
+        legit = VegetaAdapter(dry_run=dry_run)
+
+    sc = targets["dut_profile"].get("scale", 1)
+    print(f"\n{'='*66}")
+    print(f" HAI TRỤC ĐỘC LẬP")
+    print(f"   tấn công (mitigation) : {rated} rps   ← ramp bám trục này")
+    print(f"                           (datasheet "
+          f"{targets['dut_profile'].get('mitigation_rated_rps')} × scale {sc})")
+    print(f"   hợp lệ   (throughput) : {legit_cap} rps   ← mẫu số Capacity Retention")
+    print(f" legit chạy kèm  : {legit_rate} rps qua {legit.name}")
+    print(f" câu hỏi         : ở X × {rated} rps tấn công, còn phục vụ được")
+    print(f"                   bao nhiêu trong {legit_cap} rps hợp lệ?")
+    print(f" chế độ          : {'DRY-RUN' if dry_run else 'LIVE'}")
+    print(f"{'='*66}")
+
+    results = []
+    for vcfg in scenario.get("vectors", []):
+        if not vcfg.get("enabled", True):
+            continue
+        if only and vcfg["id"] != only:
+            continue
+        if priority and vcfg.get("priority") != priority:
+            continue
+        print(f"\n===== {vcfg['id']} [{vcfg.get('priority','?')}] "
+              f"({vcfg.get('tool') or 'multi'}) =====")
+        results.extend(_run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
+                                   prom, origin, ks, dry_run))
+    return results
+
+
+def _run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
+                prom, origin, ks, dry_run) -> list:
+    dwell = int(vcfg.get("dwell_sec", targets.get("dwell_sec", 60)))
+    steps, unit = steps_of(vcfg, scenario, targets, rated)
+    spoofs = expand_spoof_matrix(vcfg.get("spoof_matrix", [None]))
+    repeat = int(vcfg.get("repeat", scenario.get("repeat", 3)))
+    astop_cfg = scenario.get("adaptive_stop", {})
+
+    # BASELINE một lần cho mỗi vector (legit khi KHÔNG tấn công)
+    print("  [baseline] legit không tấn công…")
+    baseline = legit.run_blocking(
+        targets["dut_url"],
+        {"rate": legit_rate, "dwell_sec": min(dwell, 15),
+         "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
+         "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
+         "endpoints": targets.get("endpoints", {})})
+
+    out = []
+    for spoof in spoofs:
+        astop = AdaptiveStop(astop_cfg.get("enabled", True),
+                             astop_cfg.get("stop_after_failed_steps", 2),
+                             astop_cfg.get("availability_threshold_pct", 50))
+        for step in steps:
+            avails = []
+            for rep in range(1, repeat + 1):
+                rec = _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin,
+                                ks, dry_run, spoof, step, unit, rep, baseline, dwell,
+                                scenario)
+                out.append(rec)
+                avails.append(rec["attack"]["availability_pct"])
+            med = next((a for a in avails if a is not None), None)
+            if astop.feed(med):
+                print(f"  [adaptive-stop] availability sập "
+                      f"{astop_cfg.get('stop_after_failed_steps',2)} bậc liên tiếp "
+                      f"→ dừng ramp (tải thêm không cho thêm thông tin)")
+                break
+    return out
+
+
+def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run,
+              spoof, step, unit, rep, baseline, dwell, scenario) -> dict:
+    label = f"{step}{unit}" if unit != "none" else "n/a"
+    print(f"  [ô] {vcfg['id']} spoof={spoof} step={label} rep={rep}")
+
+    # F1 (ramp_legit): bậc CHÍNH LÀ tải legit, không có tấn công kèm theo.
+    # Mọi vector khác: legit chạy ở mức cố định = trần legit công bố.
+    cell_legit_rate = int(step) if unit == "legit_rps" else legit_rate
+
+    # heartbeat trước khi bắn
+    if prom.cfg.get("health_query") and prom.is_healthy() is False:
+        ks.trip("backend không healthy TRƯỚC khi bắn (dừng an toàn)")
+
+    origin.reset()
+    a0 = origin.arrived() or 0
+
+    # ---- dựng (nhiều) adapter tấn công ----
+    attacks: list = []
+    if vcfg.get("tools"):                       # E1 multi-vector → chạy SONG SONG
+        for sub in vcfg["tools"]:
+            a = make_adapter(sub["tool"], dry_run)
+            sub_step = (int(float(sub["step_multiple"]) * rated)
+                        if "step_multiple" in sub else sub.get("step_pps", "flood"))
+            attacks.append((a, _attack_params({"params": sub.get("params")}, targets,
+                                              sub_step, dwell, spoof)))
+    elif vcfg.get("tool") not in (None, "none"):
+        a = make_adapter(vcfg["tool"], dry_run)
+        attacks.append((a, _attack_params(vcfg, targets, step, dwell, spoof)))
+
+    if not dry_run:
+        for a, _ in attacks:
+            a.preflight()
+
+    sampler = None
+    if not dry_run and prom.enabled and prom.cfg.get("health_query"):
+        sampler = VictimSampler(prom)
+
+    tx: dict = {}
+    iface = targets.get("attacker_iface")
+
+    def _tx():
+        tx.update(sample_tx(iface, window_sec=min(10.0, max(1, dwell - 1))))
+
+    t_start = _now()
+    pattern = vcfg.get("pattern")
+    pulse_stop = threading.Event()
+
+    def _pulse():                                # E2 pulse wave
+        for _ in range(int(pattern.get("cycles", 3))):
+            if pulse_stop.is_set():
+                return
+            for a, p in attacks:
+                a.start(target_for(a.name, targets), p)
+            time.sleep(int(pattern.get("on_sec", 10)))
+            for a, _ in attacks:
+                a.stop()
+            time.sleep(int(pattern.get("off_sec", 10)))
+
+    pulse_thread = None
+    if pattern and attacks:
+        pulse_thread = threading.Thread(target=_pulse, daemon=True)
+        pulse_thread.start()
+    else:
+        for a, p in attacks:
+            ks.register(a)
+            a.start(target_for(a.name, targets), p)
+
+    if sampler:
+        sampler.start()
+    tx_thread = None
+    if not dry_run and iface:
+        tx_thread = threading.Thread(target=_tx, daemon=True)
+        tx_thread.start()
+
+    # ---- ĐO: legit probe blocking = khung thời gian của ô ----
+    probe = legit.run_blocking(
+        targets["dut_url"],
+        {"rate": cell_legit_rate, "dwell_sec": dwell,
+         "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
+         "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
+         "post_pct": (targets.get("workload") or {}).get("post_pct", 30),
+         "endpoints": targets.get("endpoints", {})})
+
+    if tx_thread:
+        tx_thread.join(timeout=12)
+    pulse_stop.set()
+    for a, _ in attacks:
+        a.stop()
+        ks.unregister(a)
+    if pulse_thread:
+        pulse_thread.join(timeout=5)
+
+    ttm = None
+    series = []
+    if sampler:
+        sampler.stop()
+        sampler.join(timeout=2)
+        ttm = sampler.ttm_sec()
+        series = [h for _, h in sampler.series]
+
+    ttr = None if dry_run else measure_recovery(
+        prom, timeout_sec=int(targets.get("recovery_timeout_sec", 120)))
+
+    # ---- drop-ratio: CHỈ có nghĩa với vector L7 (origin đếm HTTP request, không đếm gói) ----
+    arrived = (origin.arrived() or 0) - a0 if origin.enabled else None
+    _l7 = unit in ("rps", "legit_rps")          # origin đếm HTTP request, không đếm gói
+    sent = step * dwell if _l7 else None
+    dr = drop_ratio(sent, arrived) if _l7 else None
+
+    health = assess(probe, sent and step, probe.get("rate_achieved"), arrived)
+    fail_mode = classify_fail_mode(probe.get("availability_pct"), arrived, sent, ttr, series)
+
+    return {
+        "vector_id": vcfg["id"],
+        "category": vcfg.get("category"),
+        "group": vcfg.get("group"),
+        "priority": vcfg.get("priority"),
+        "tool": vcfg.get("tool") or "multi",
+        "spoof": spoof,
+        "step": step,
+        "unit": unit,
+        "band": band_of(step, rated, unit),
+        "rated_effective": rated,              # = mitigation_rated (trục tấn công)
+        "mitigation_rated_rps": rated,
+        "legit_rated_rps": legit_rated(targets),
+        "legit_rate_offered": cell_legit_rate,
+        "repeat": rep,
+        "t_start": t_start,
+        "baseline": baseline,
+        "attack": {
+            "availability_pct": probe.get("availability_pct"),
+            "legit_p95_ms": probe.get("p95_ms"),
+            "legit_requests": probe.get("requests"),
+            "legit_rate_achieved": probe.get("rate_achieved"),
+            "fpr_pct": probe.get("fpr_pct"),
+            "status_breakdown": probe.get("status_breakdown") or probe.get("status_codes"),
+            "sent": sent,
+            "arrived": arrived,
+            "drop_ratio": dr,
+            "sender_tx_pps": tx.get("tx_pps"),
+            "sender_tx_mbps": tx.get("tx_mbps"),
+            "victim": prom.snapshot_metrics() if not dry_run else {},
+            "ttm_sec": ttm,
+        },
+        "recovery": {"ttr_sec": ttr},
+        "fail_mode": fail_mode,
+        "rig": health,
+        "pass_criteria": vcfg.get("pass_criteria", {}),
+        "cmds": [a.collect().get("cmd") for a, _ in attacks],
+        "dry_run": dry_run,
+    }

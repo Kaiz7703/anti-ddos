@@ -1,0 +1,11 @@
+# 00 — Legit baseline. KHÔNG tấn công.
+# Ramp trên TRỤC HỢP LỆ (bội số của legit_rated_rps = 500), không phải trục tấn công.
+vectors:
+  - id: F1-legit-only
+    category: FP
+    group: false-positive
+    priority: P0
+    tool: none
+    ramp_legit: [0.5, 1.0, 1.5, 2.0]
+    note: "Bậc 1.0x = 500 rps là mức cam kết. Kết quả điền vào dut_profile.measured_legit_rps."
+    pass_criteria: {fpr_pct: 0.1, availability_pct: 99}

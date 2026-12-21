@@ -1,0 +1,27 @@
+# 20 — Low-rate creep. Bo DUOI nguong kich hoat, keo dai 10 PHUT.
+#
+# ⚠️ MAC DINH TAT: mot lan chay = 10 phut. Chay CUOI CUNG, sau moi ky thuat khac.
+#
+# ⭐ 0.9x chi dung neu nguong that la 50.000 rps. Neu 10-http-get-flood cho thay
+#    mitigation bat som hon, chinh RAMP xuong — neu khong ban chi dang chay mot
+#    POST flood thuong keo dai 10 phut.
+#
+# Bang thong: 45.000 rps x 2.124 B x 8 = 765 Mbps = 76% link — SAT TRAN, chay mot minh.
+vectors:
+  - id: E3-creep
+    category: MULTI
+    group: mixed
+    priority: P2
+    enabled: false
+    tool: vegeta
+    params:
+      mode: post
+      body_bytes: 1024
+      keepalive: true
+      max_workers: 60000
+    rate_multiple: 0.9
+    dwell_sec: 600
+    split_hosts: [n1_generator, n4_generator2]
+    note: "Doc XU HUONG theo thoi gian, KHONG doc trung binh. Ghi chi so nen truoc khi chay."
+
+repeat: 1                 # ghi de mac dinh 3: 3 x 10 phut = 30 phut, qua dai

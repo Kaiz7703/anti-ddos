@@ -1,0 +1,12 @@
+# 08 — ICMP flood. P3: phep thu CAU HINH, khong phai phep thu nang luc.
+# Ket qua binh thuong la "khong co gi xay ra". Fail o day = dung lai kiem tra DUT.
+vectors:
+  - id: D3-icmp-flood
+    category: VOL
+    group: volumetric
+    priority: P3
+    tool: hping3
+    params: {vector: icmp_flood}
+    spoof_matrix: [rand]
+    ramp_pps: [5000, 20000]
+    note: "ICMP khong co cong — adapter tu bo tham so -p. Ramp ngan nhat bo test (~6 phut)."

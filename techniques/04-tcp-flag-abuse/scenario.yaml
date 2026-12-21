@@ -1,0 +1,32 @@
+# 04 — TCP flag abuse. Ba bien the, ramp CO TINH NGAN: cau hoi la nhi phan
+# (lot hay khong lot), khong phai "gay o muc nao".
+vectors:
+  - id: C4a-fin-flood
+    category: PROTO
+    group: protocol
+    priority: P2
+    tool: hping3
+    params: {vector: fin_flood, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [2000, 10000]
+    note: "FIN ma chua tung co ket noi. Kiem tra counter tren N3: co lot qua DUT khong?"
+
+  - id: C4b-null-flood
+    category: PROTO
+    group: protocol
+    priority: P2
+    tool: hping3
+    params: {vector: null_flood, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [2000, 10000]
+    note: "Khong bat co nao. Goi TCP khong co muc dich — bo loc dung phai drop ngay."
+
+  - id: C4c-xmas-flood
+    category: PROTO
+    group: protocol
+    priority: P2
+    tool: hping3
+    params: {vector: xmas_flood, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [2000, 10000]
+    note: "FIN+PSH+URG cung luc. Khong bao gio hop le."

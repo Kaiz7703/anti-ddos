@@ -1,0 +1,13 @@
+# 07 — UDP flood goi LON (1400 B). No BANG THONG, khong no pps.
+# 50.000 pps x 1400 B = 560 Mbps = 56% link 1G.
+# ⚠️ CHAY MOT MINH — 56% link lam sai lech moi phep do song song.
+vectors:
+  - id: D2-udp-large
+    category: VOL
+    group: volumetric
+    priority: P2
+    tool: hping3
+    params: {vector: udp_large, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [5000, 20000, 50000]
+    note: "Dung o 50k pps: 89k pps = link day 100% va he DO LUONG cung mu theo."

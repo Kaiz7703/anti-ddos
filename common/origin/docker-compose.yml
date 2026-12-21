@@ -1,0 +1,68 @@
+# ============================================================================
+# Stack đo — CHIA LÀM 2 PROFILE, chạy trên 2 NODE KHÁC NHAU.
+#
+#   trên N3 (origin, 10.99.2.10 — phía SAU DUT):
+#       docker compose --profile origin  up -d --build
+#
+#   trên N2 (controller, 10.99.1.13 — phía TRƯỚC DUT):
+#       docker compose --profile monitor up -d
+#
+# ⭐ Vì sao phải tách: blackbox probe `GET /health` QUA DUT là chuỗi nuôi TTM/TTR.
+#    Probe phát từ N3 (sau DUT) KHÔNG đi qua đường mà traffic tấn công đi ⇒ đo nhầm.
+#    Prometheus đi cùng blackbox để giữ scrape 1s không qua DUT.
+#    Chi tiết: README.md ở gốc, mục Topology.
+#
+# Chỉ có 1 máy cho cả hai (lab 3 máy): `docker compose --profile origin --profile monitor up -d`
+# — chấp nhận TTM/TTR đo từ sai phía, PHẢI ghi rõ trong báo cáo.
+# ============================================================================
+services:
+
+  # ------------------------------------------------------------- N3: ORIGIN
+  origin:
+    build: .
+    container_name: origin
+    profiles: ["origin"]
+    network_mode: host          # bỏ NAT của docker → không méo số đo pps/conntrack
+    restart: unless-stopped
+    ulimits:
+      nofile: {soft: 1048576, hard: 1048576}
+    command: ["-addr", ":8080", "-payload", "512"]
+
+  node_exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: node_exporter
+    profiles: ["origin"]
+    network_mode: host
+    pid: host
+    restart: unless-stopped
+    volumes: ["/:/host:ro,rslave"]
+    command:
+      - '--path.rootfs=/host'
+      - '--collector.netdev'
+      - '--collector.conntrack'
+
+  # ------------------------------------------------------------ N2: MONITOR
+  blackbox:
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: blackbox
+    profiles: ["monitor"]
+    network_mode: host
+    restart: unless-stopped
+    volumes: ["./blackbox.yml:/etc/blackbox_exporter/config.yml:ro"]
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: prometheus
+    profiles: ["monitor"]
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - "./prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "prom-data:/prometheus"
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.listen-address=:9090'
+
+volumes:
+  prom-data:

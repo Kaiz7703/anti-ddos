@@ -1,0 +1,17 @@
+# Bắt buộc
+PyYAML>=6.0
+
+# Tuỳ chọn — chỉ khi bật C3 fragmentation (adapter scapy)
+# scapy>=2.5.0
+
+# Công cụ ngoài (apt/binary, KHÔNG qua pip):
+#   vegeta        : attack generator L7 + probe   https://github.com/tsenart/vegeta
+#   k6            : legit fleet "giống người"     https://k6.io
+#   slowhttptest  : apt install slowhttptest      (B1/B2/B3 — P0)
+#   hping3        : apt install hping3            (cần CAP_NET_RAW)
+#   sysstat       : apt install sysstat           (sar, đối chiếu tx)
+# Backend/đo: backend/docker-compose.yml (origin + node_exporter + blackbox + prometheus)
+#
+# KHÔNG dùng (đã loại khỏi bộ này):
+#   TRex  — overkill, DUT gãy ở <1% line rate
+#   t50   — trùng hping3, không pace được theo rate

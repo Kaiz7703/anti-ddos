@@ -1,0 +1,138 @@
+"""Adapter Vegeta — HAI VAI, tách bạch (khác bộ gốc, nơi vegeta chỉ là probe).
+
+  * VAI ATTACK  (A1 GET · A2 POST · A3 cache-bust · A4 CPS): vegeta giữ **rate chính xác**
+    → đúng thứ cần để dò ngưỡng quanh mốc rated. Chạy nền qua start()/stop().
+  * VAI PROBE   (legit): chạy BLOCKING đúng dwell → chính nó định khung thời gian đo.
+
+Vì sao vegeta làm attacker thay vì k6/wrk: wrk không điều khiển rate chính xác, k6 nặng
+RAM theo VU. Dò điểm gãy cần rate chuẩn, không cần "giống người" → vegeta là đúng tool.
+k6 lo vai legit (xem k6.py).
+
+⚠️ -max-workers và -timeout là BẮT BUỘC: vegeta bắn đúng rate bất kể server có trả lời
+hay không. Khi DUT suy giảm, in-flight = rate × latency nổ ra và GENERATOR OOM TRƯỚC DUT.
+"""
+from __future__ import annotations
+import json
+import os
+import shlex
+import subprocess
+import tempfile
+
+from .base import ToolAdapter
+
+_TMP = tempfile.gettempdir()
+
+
+def _p(name: str) -> str:
+    return os.path.join(_TMP, name)
+
+
+def make_body(nbytes: int) -> str:
+    """Sinh file body JSON đúng nbytes — nhiều param để ép WAF parse từng trường."""
+    path = _p(f"ddos_body_{nbytes}.json")
+    if not os.path.exists(path) or os.path.getsize(path) != nbytes:
+        head, tail = '{"data":"', '"}'
+        fill = max(0, nbytes - len(head) - len(tail))
+        with open(path, "w", encoding="ascii") as f:
+            f.write(head + ("A" * fill) + tail)
+    return path
+
+
+def make_targets(mode: str, base_url: str, endpoints: dict,
+                 get_pct: int = 70, post_pct: int = 30, body_bytes: int = 4096) -> str:
+    """Sinh file targets. 'mix' lặp tuần tự theo tỉ lệ (vegeta duyệt round-robin)."""
+    ep = {k: endpoints.get(k, f"/{k}") for k in ("health", "static", "post", "cache", "slow")}
+    path = _p(f"ddos_tgt_{mode}.txt")
+    lines: list[str] = []
+    body = make_body(body_bytes)
+
+    def get(p):  lines.append(f"GET {base_url}{p}\n")
+    def post(p): lines.append(f"POST {base_url}{p}\nContent-Type: application/json\n@{body}\n")
+
+    if mode == "legit":
+        get(ep["health"])
+    elif mode == "get":
+        get(ep["static"])
+    elif mode == "post":
+        post(ep["post"])
+    elif mode == "mix":
+        for _ in range(max(1, get_pct // 10)):
+            get(ep["static"])
+        for _ in range(max(1, post_pct // 10)):
+            post(ep["post"])
+    else:
+        raise ValueError(f"mode targets không hợp lệ: {mode}")
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
+
+
+class VegetaAdapter(ToolAdapter):
+    name = "vegeta"
+    license = "MIT"
+
+    def preflight(self) -> None:
+        if not self._has_binary("vegeta"):
+            raise RuntimeError("vegeta chưa cài (https://github.com/tsenart/vegeta)")
+
+    # ---------------------------------------------------------------- ATTACK
+    def build_cmd(self, target: str, params: dict) -> str:
+        rate = int(params["step"])
+        dwell = int(params.get("dwell_sec", 60))
+        mode = params.get("mode", "post")
+        ka = "" if params.get("keepalive", True) else " -keepalive=false"
+        tmo = int(params.get("timeout_sec", 2))
+        mw = int(params.get("max_workers", 30000))
+
+        # cache-busting: query khác nhau MỖI request → không file targets tĩnh nào làm được
+        if mode == "cache":
+            self.shell = True
+            ep = params.get("endpoints", {}).get("cache", "/cache")
+            gen = (f"while :; do printf 'GET {target}{ep}?rnd=%s%s\\n\\n' "
+                   f"$RANDOM $RANDOM; done")
+            return (f"{gen} | vegeta attack -lazy -rate={rate} -duration={dwell}s"
+                    f"{ka} -timeout={tmo}s -max-workers={mw} > /dev/null")
+
+        self.shell = False
+        tgt = make_targets(mode, target, params.get("endpoints", {}),
+                           params.get("get_pct", 70), params.get("post_pct", 30),
+                           params.get("body_bytes", 4096))
+        return (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
+                f"-duration={dwell}s{ka} -timeout={tmo}s -max-workers={mw} -output=/dev/null")
+
+    # ----------------------------------------------------------------- PROBE
+    def run_blocking(self, target: str, params: dict) -> dict:
+        """Probe legit chạy đủ dwell rồi parse report. Trả metric + tín hiệu rig-health."""
+        rate = int(params.get("rate", 50))
+        dwell = int(params.get("dwell_sec", 60))
+        tmo = int(params.get("timeout_sec", 3))
+        tgt = make_targets("legit", target, params.get("endpoints", {}))
+        out = _p(f"ddos_probe_{os.getpid()}.bin")
+        cmd = (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
+               f"-duration={dwell}s -keepalive -timeout={tmo}s "
+               f"-max-workers=20000 -output={shlex.quote(out)}")
+        self._last_cmd = cmd
+        if self.dry_run:
+            print(f"  [DRY-RUN] legit-probe: {cmd}")
+            return {"dry_run": True, "requested_rate": rate}
+
+        subprocess.run(shlex.split(cmd), check=False)
+        rep = subprocess.run(["vegeta", "report", "-type=json", out],
+                             capture_output=True, text=True, check=False)
+        try:
+            d = json.loads(rep.stdout)
+        except (json.JSONDecodeError, ValueError):
+            return {"error": "parse vegeta report fail", "requested_rate": rate}
+
+        lat = d.get("latencies", {})
+        return {
+            "availability_pct": round(d.get("success", 0) * 100, 2),
+            "p95_ms": round(lat.get("p95", 0) / 1e6, 1),
+            "mean_ms": round(lat.get("mean", 0) / 1e6, 1),
+            "requests": d.get("requests", 0),
+            "requested_rate": rate,
+            "rate_achieved": round(d.get("rate", 0), 1),
+            "status_codes": d.get("status_codes", {}),
+            "errors": d.get("errors", []),
+        }

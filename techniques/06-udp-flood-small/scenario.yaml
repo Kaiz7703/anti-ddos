@@ -1,0 +1,12 @@
+# 06 — UDP flood goi NHO. No pps (xu ly goi), KHONG no bang thong.
+# 50.000 pps x 64 B = 31 Mbps — chi 3% link 1G.
+vectors:
+  - id: D1-udp-small
+    category: VOL
+    group: volumetric
+    priority: P2
+    tool: hping3
+    params: {vector: udp_small, port: 80}
+    spoof_matrix: [rand]
+    ramp_pps: [5000, 20000, 50000]
+    note: "Bac 50k pps CO THE vuot tran hping3 (~30-60k pps, mot luong). Doi chieu §4 cua 00-measure-ceiling.sh."

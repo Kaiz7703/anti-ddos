@@ -1,0 +1,21 @@
+# 11 — HTTP POST flood. body_bytes = 1024 (KHONG phai 4096):
+#   body 4 KB -> tran link roi xuong 20.000 rps, thap hon ca moc 1x,
+#   va bao cao se trong nhu DUT gay o 0,4x trong khi thu pham la duong truyen.
+#
+# Ramp dung o 0.75x: 50.000 rps POST = 850 Mbps = 85% link 1G.
+vectors:
+  - id: A2-post-flood
+    category: L7-APP
+    group: application
+    priority: P0
+    tool: vegeta
+    ramp: multiple_of_rated
+    ramp_multiples: [0.10, 0.25, 0.50, 0.75]
+    params:
+      mode: post
+      body_bytes: 1024
+      keepalive: true
+      timeout_sec: 2
+      max_workers: 60000
+    split_hosts: [n1_generator, n4_generator2]
+    note: "Dung o 0.75x vi TRAN LINK, khong phai vi DUT. Bao cao phai ghi ro dieu nay."

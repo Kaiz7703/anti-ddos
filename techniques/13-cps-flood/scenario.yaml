@@ -1,0 +1,22 @@
+# 13 — CPS flood. Khac 10-http-get-flood DUNG MOT CO: keepalive=false.
+# Nhung no doi han truc bi tan cong: rps -> CPS (bat tay moi/giay).
+#
+# Datasheet cong bo 50.000 rps nhung KHONG noi gi ve cps. Day la cho tim ra con so do.
+#
+# ⚠️ Can IP alias + tcp_tw_reuse tren N1/N4, neu khong se can cong o MAY TAN CONG
+#    truoc khi cham DUT. Chay prep-attacker.sh truoc.
+vectors:
+  - id: A4-cps-flood
+    category: L7-CONN
+    group: application
+    priority: P1
+    tool: vegeta
+    ramp: multiple_of_rated
+    ramp_multiples: [0.10, 0.25, 0.50]
+    params:
+      mode: get
+      keepalive: false          # ⭐ ca ky thuat nam o day
+      timeout_sec: 2
+      max_workers: 60000
+    split_hosts: [n1_generator, n4_generator2]
+    note: "Dung o 0.50x: 50k cps can ~47 alias. Con khoe thi tang bang RAMP=0.5,0.75,1.0 ./run.sh"
