@@ -1,0 +1,11 @@
+# core.autocrlf=true tren Windows se doi *.sh sang CRLF khi checkout.
+# Chep file do sang Linux => shebang thanh "#!/usr/bin/env bash\r"
+#   => "bad interpreter: No such file or directory"  (loi rat kho doan).
+# Ep LF cho moi thu chay tren Linux.
+*.sh    text eol=lf
+*.py    text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.go    text eol=lf
+*.js    text eol=lf
+Dockerfile text eol=lf
