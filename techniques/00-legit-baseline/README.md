@@ -44,8 +44,17 @@ k6 version                      # cần k6
 free -m                         # cần ≥2,5 GB trống
 ```
 
-RAM: k6 cấp `VU = rate × think × 1,5`. Ở bậc cao nhất 1.000 rps × 1s × 1,5 = **1.500 VU ≈ 4,5 GB**.
-Node 4 GB sẽ chật ở bậc 2.0x — đặt trần nếu cần:
+RAM: `fleet.js` quy đổi rps → iteration/giây (mỗi iteration = 2,3 request), rồi cấp
+`VU = iter_rate × think × 1,15 × 1,5`, mỗi VU ≈ 3 MB:
+
+| Bậc | rps | VU | RAM |
+|---:|---:|---:|---:|
+| 0.5x | 250 | 189 | 0,6 GB |
+| 1.0x | 500 | 375 | 1,1 GB |
+| 1.5x | 750 | 563 | 1,6 GB |
+| 2.0x | 1.000 | 751 | **2,2 GB** |
+
+Vừa node 4 GB ở cả 4 bậc. Chỉ cần đặt trần khi tăng `think_time_sec` lên ≥4s:
 
 ```yaml
 # scenario.yaml → legit.max_vus: 1000

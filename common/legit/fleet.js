@@ -13,26 +13,38 @@ import http from 'k6/http';
 import { Counter } from 'k6/metrics';
 import { sleep } from 'k6';
 
-const RATE      = parseInt(__ENV.RATE || '500');   // = legit_rated_rps
+const RATE      = parseInt(__ENV.RATE || '500');   // REQUEST/giay mong muon = legit_rated_rps
 const DURATION  = __ENV.DURATION || '60s';
 const THINK     = parseFloat(__ENV.THINK || '1');
 const POST_PCT  = parseInt(__ENV.POST_PCT || '30');
 const BASE      = __ENV.BASE_URL || 'http://127.0.0.1:8080';
 
-// VU = rate × think_time (xem orchestrator/adapters/k6.py) + 50% dự phòng
-// VU = rate x think, nhan 1.5 de con cho khi latency tang duoi tan cong.
-// RAM ~3 MB/VU:  500 rps x think 1s x 1.5 = 750 VU ~ 2,3 GB  (vua node 4 GB)
-//                500 rps x think 2s x 1.5 = 1.500 VU ~ 4,5 GB (can node 8 GB)
+// ---------------------------------------------------------------------------
+// RATE la REQUEST/giay. Nhung 'constant-arrival-rate' dem ITERATION, ma moi
+// iteration phat nhieu hon mot request:
+//     GET /health  + GET /static       = 2 request, LUON LUON
+//     POST /api/post                   = +1 request, xac suat POST_PCT%
+//   => reqPerIter = 2 + POST_PCT/100   (POST_PCT=30 -> 2,3)
+// Dat thang rate: RATE se ban RATE x 2,3 request/giay. Voi RATE=500 la ~1.150 rps
+// => measured_legit_rps sai 2,3 lan, keo theo MAU SO Capacity Retention cua ca
+//    20 ky thuat con lai. Phai chia nguoc.
+const REQ_PER_ITER = 2 + POST_PCT / 100;
+const ITER_RATE    = Math.max(1, Math.round(RATE / REQ_PER_ITER));
+
+// Thoi luong mot iteration ~ think (sau buoc 1) + 0,5 x think cho nhanh POST.
+// VU can ~ iter_rate x iter_sec; nhan 1,5 de con cho khi latency tang duoi tan cong.
+// RAM ~3 MB/VU. Sau khi chia nguoc, 1.000 rps -> ~750 VU ~ 2,3 GB (vua node 4 GB).
 // MAX_VUS chan tran de k6 khong OOM truoc DUT — dat no khi N2 thieu RAM.
+const ITER_SEC = THINK * (1 + 0.5 * POST_PCT / 100);
 const MAX_VUS = parseInt(__ENV.MAX_VUS || '0');
-let VUS = Math.max(10, Math.ceil(RATE * THINK * 1.5));
+let VUS = Math.max(10, Math.ceil(ITER_RATE * ITER_SEC * 1.5));
 if (MAX_VUS > 0 && VUS > MAX_VUS) VUS = MAX_VUS;
 
 export const options = {
   scenarios: {
     legit: {
       executor: 'constant-arrival-rate',
-      rate: RATE, timeUnit: '1s', duration: DURATION,
+      rate: ITER_RATE, timeUnit: '1s', duration: DURATION,
       preAllocatedVUs: VUS, maxVUs: VUS * 2,
       gracefulStop: '5s',
     },
