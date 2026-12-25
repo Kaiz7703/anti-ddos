@@ -120,12 +120,17 @@ def main() -> int:
     print(">>> DRY-RUN: chỉ in lệnh, KHÔNG gửi traffic. Thêm --live để bắn thật.\n"
           if dry_run else ">>> LIVE: sẽ gửi traffic tấn công. Ctrl-C = kill-switch.\n")
 
-    results = run_scenario(scenario, targets, dry_run=dry_run,
-                           only=args.only, priority=args.priority)
-
+    # Thu muc ket qua phai ton tai TRUOC khi chay: cac adapter ghi artifact tho
+    # (vegeta report, CSV slowhttptest, summary k6, chuoi 1 Hz cua origin) vao
+    # <out_dir>/raw/<o-do>/ ngay trong luc chay, khong phai sau khi xong.
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = os.path.join(args.out, f"{run_id}-scale{targets['dut_profile']['scale']}")
     os.makedirs(out_dir, exist_ok=True)
+
+    results = run_scenario(scenario, targets, dry_run=dry_run,
+                           only=args.only, priority=args.priority,
+                           log_root=out_dir)
+
     with open(os.path.join(out_dir, "results.json"), "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
 

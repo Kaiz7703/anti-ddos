@@ -15,6 +15,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tempfile
 from abc import ABC, abstractmethod
 
 
@@ -27,6 +28,24 @@ class ToolAdapter(ABC):
         self.dry_run = dry_run
         self._proc: subprocess.Popen | None = None
         self._last_cmd: str | None = None
+        self.log_dir: str | None = None
+
+    # ---- log ----
+    def set_log_dir(self, path: str | None) -> None:
+        """Thư mục artifact của Ô ĐO hiện tại. runner gọi trước mỗi start().
+
+        Mỗi ô một thư mục riêng, nếu không artifact của ô sau đè ô trước và
+        không ai truy ngược được ô nào ra số nào.
+        """
+        self.log_dir = path
+
+    def _log_path(self, name: str) -> str:
+        base = self.log_dir or tempfile.gettempdir()
+        try:
+            os.makedirs(base, exist_ok=True)
+        except OSError:
+            base = tempfile.gettempdir()
+        return os.path.join(base, name)
 
     # ---- vòng đời ----
     @abstractmethod

@@ -9,6 +9,7 @@ Khác bộ gốc:
   6. Chấm theo BĂNG TẢI, không một ngưỡng duy nhất.
 """
 from __future__ import annotations
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -21,6 +22,7 @@ from .adapters.vegeta import VegetaAdapter
 from .killswitch import KillSwitch
 from .metrics.collector import VictimSampler, measure_recovery
 from .metrics.origin import OriginCounter, drop_ratio
+from .metrics.origin_sampler import OriginSampler
 from .metrics.prometheus import PrometheusClient
 from .metrics.rig_health import assess
 from .metrics.sender import sample_tx
@@ -161,7 +163,8 @@ def classify_fail_mode(availability, arrived, sent, ttr, health_series) -> str:
 
 # --------------------------------------------------------------------------- scenario
 def run_scenario(scenario: dict, targets: dict, dry_run: bool = True,
-                 only: str | None = None, priority: str | None = None) -> list:
+                 only: str | None = None, priority: str | None = None,
+                 log_root: str | None = None) -> list:
     rated = mitigation_rated(targets)          # trục TẤN CÔNG
     legit_cap = legit_rated(targets)           # trục HỢP LỆ
     legit_rate = legit_rate_for(targets, scenario)
@@ -203,12 +206,12 @@ def run_scenario(scenario: dict, targets: dict, dry_run: bool = True,
         print(f"\n===== {vcfg['id']} [{vcfg.get('priority','?')}] "
               f"({vcfg.get('tool') or 'multi'}) =====")
         results.extend(_run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
-                                   prom, origin, ks, dry_run))
+                                   prom, origin, ks, dry_run, log_root))
     return results
 
 
 def _run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
-                prom, origin, ks, dry_run) -> list:
+                prom, origin, ks, dry_run, log_root=None) -> list:
     dwell = int(vcfg.get("dwell_sec", targets.get("dwell_sec", 60)))
     steps, unit = steps_of(vcfg, scenario, targets, rated)
     spoofs = expand_spoof_matrix(vcfg.get("spoof_matrix", [None]))
@@ -234,7 +237,7 @@ def _run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
             for rep in range(1, repeat + 1):
                 rec = _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin,
                                 ks, dry_run, spoof, step, unit, rep, baseline, dwell,
-                                scenario)
+                                scenario, log_root)
                 out.append(rec)
                 avails.append(rec["attack"]["availability_pct"])
             med = next((a for a in avails if a is not None), None)
@@ -247,9 +250,20 @@ def _run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
 
 
 def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run,
-              spoof, step, unit, rep, baseline, dwell, scenario) -> dict:
+              spoof, step, unit, rep, baseline, dwell, scenario, log_root=None) -> dict:
     label = f"{step}{unit}" if unit != "none" else "n/a"
     print(f"  [ô] {vcfg['id']} spoof={spoof} step={label} rep={rep}")
+
+    # Thu muc artifact RIENG cho o do nay. Chung thu muc thi o sau de len o truoc
+    # va khong ai truy nguoc duoc con so trong bao cao ve file goc da sinh ra no.
+    cell_dir = None
+    if log_root and not dry_run:
+        cell_dir = os.path.join(log_root, "raw",
+                                f"{vcfg['id']}-{step}{unit}-rep{rep}".replace("/", "_"))
+        try:
+            os.makedirs(cell_dir, exist_ok=True)
+        except OSError:
+            cell_dir = None
 
     # F1 (ramp_legit): bậc CHÍNH LÀ tải legit, không có tấn công kèm theo.
     # Mọi vector khác: legit chạy ở mức cố định = trần legit công bố.
@@ -275,6 +289,10 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
         a = make_adapter(vcfg["tool"], dry_run)
         attacks.append((a, _attack_params(vcfg, targets, step, dwell, spoof)))
 
+    for a, _ in attacks:
+        a.set_log_dir(cell_dir)
+    legit.set_log_dir(cell_dir)
+
     if not dry_run:
         for a, _ in attacks:
             a.preflight()
@@ -282,6 +300,10 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
     sampler = None
     if not dry_run and prom.enabled and prom.cfg.get("health_query"):
         sampler = VictimSampler(prom)
+
+    # Chuoi 1 Hz tu origin. Chay ke ca khi KHONG co Prometheus — day la nguon duy
+    # nhat cho dien bien theo thoi gian khi lab chay che do khong-Docker.
+    osampler = OriginSampler(origin) if (not dry_run and origin.enabled) else None
 
     tx: dict = {}
     iface = targets.get("attacker_iface")
@@ -315,6 +337,8 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
 
     if sampler:
         sampler.start()
+    if osampler:
+        osampler.start()
     tx_thread = None
     if not dry_run and iface:
         tx_thread = threading.Thread(target=_tx, daemon=True)
@@ -338,6 +362,31 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
     if pulse_thread:
         pulse_thread.join(timeout=5)
 
+    # ---- thu hoach log: DUNG sampler truoc khi cho TTR (neu khong se lay mau them 120s) ----
+    origin_series = None
+    if osampler:
+        osampler.stop()
+        osampler.join(timeout=3)
+        origin_series = osampler.summary()
+        if cell_dir:
+            try:
+                with open(os.path.join(cell_dir, "origin-1hz.csv"),
+                          "w", encoding="utf-8", newline="") as f:
+                    f.write(osampler.to_csv())
+            except OSError:
+                pass
+
+    # collect() CHI goi MOT lan: no tong hop roi XOA file .bin cua vegeta,
+    # goi lan hai se khong con gi de doc.
+    collected = [a.collect() for a, _ in attacks]
+    attack_log = [c["attack_report"] for c in collected if c.get("attack_report")]
+    _rates = [r.get("rate_achieved") for r in attack_log
+              if isinstance(r, dict) and r.get("rate_achieved") is not None]
+    _reqs = [r.get("requests") for r in attack_log
+             if isinstance(r, dict) and r.get("requests") is not None]
+    attack_rate = round(sum(_rates), 1) if _rates else None
+    attack_sent = sum(_reqs) if _reqs else None
+
     ttm = None
     series = []
     if sampler:
@@ -352,10 +401,15 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
     # ---- drop-ratio: CHỈ có nghĩa với vector L7 (origin đếm HTTP request, không đếm gói) ----
     arrived = (origin.arrived() or 0) - a0 if origin.enabled else None
     _l7 = unit in ("rps", "legit_rps")          # origin đếm HTTP request, không đếm gói
-    sent = step * dwell if _l7 else None
+    sent_assumed = step * dwell if _l7 else None
+    # Uu tien so ĐO ĐƯỢC tu bao cao vegeta; chi suy dien khi khong co log.
+    sent = attack_sent if attack_sent is not None else sent_assumed
     dr = drop_ratio(sent, arrived) if _l7 else None
 
-    health = assess(probe, sent and step, probe.get("rate_achieved"), arrived)
+    # attack_rate la rate THUC cua tan cong (tu vegeta report). Truoc day cho nay
+    # nhan nham `rate_achieved` cua probe LEGIT (~500) roi so voi step (vd 50.000)
+    # => co RIG-SATURATED gan sai len MOI o do rps. None thi assess() bo qua nhanh do.
+    health = assess(probe, (step if _l7 else None), attack_rate, arrived)
     fail_mode = classify_fail_mode(probe.get("availability_pct"), arrived, sent, ttr, series)
 
     return {
@@ -383,6 +437,10 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
             "fpr_pct": probe.get("fpr_pct"),
             "status_breakdown": probe.get("status_breakdown") or probe.get("status_codes"),
             "sent": sent,
+            "sent_assumed": sent_assumed,
+            "sent_measured": attack_sent,
+            "attack_rate_achieved": attack_rate,
+            "attack_log": attack_log,
             "arrived": arrived,
             "drop_ratio": dr,
             "sender_tx_pps": tx.get("tx_pps"),
@@ -390,10 +448,13 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
             "victim": prom.snapshot_metrics() if not dry_run else {},
             "ttm_sec": ttm,
         },
+        "origin_series": origin_series,
+        "probe_health_series": series,
+        "log_dir": cell_dir,
         "recovery": {"ttr_sec": ttr},
         "fail_mode": fail_mode,
         "rig": health,
         "pass_criteria": vcfg.get("pass_criteria", {}),
-        "cmds": [a.collect().get("cmd") for a, _ in attacks],
+        "cmds": [c.get("cmd") for c in collected],
         "dry_run": dry_run,
     }

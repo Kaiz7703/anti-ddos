@@ -14,7 +14,13 @@ from .render import aggregate, capacity_retention, data_completeness, render_mar
 
 _COLS = ["vector_id", "priority", "spoof", "step", "unit", "band", "n", "n_invalid",
          "availability_pct", "drop_ratio", "fpr_pct", "p95_ms", "latency_inflation",
-         "ttm_sec", "ttr_sec", "tx_pps", "fail_mode", "passed", "reason"]
+         "ttm_sec", "ttr_sec", "tx_pps",
+         # traffic TAN CONG — truoc day khong co gi, vi -output=/dev/null
+         "attack_rate_achieved", "attack_2xx", "attack_4xx", "attack_5xx",
+         "attack_429", "attack_noconn",
+         # low-and-slow: so socket giu duoc; va chuoi 1 Hz tu origin
+         "slow_connected_max", "origin_concurrent_max", "origin_arrived_rate_max",
+         "fail_mode", "passed", "reason"]
 
 
 def to_csv(results: list, meta: dict) -> str:

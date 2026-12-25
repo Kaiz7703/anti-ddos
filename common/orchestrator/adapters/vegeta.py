@@ -71,6 +71,7 @@ def make_targets(mode: str, base_url: str, endpoints: dict,
 class VegetaAdapter(ToolAdapter):
     name = "vegeta"
     license = "MIT"
+    _result_bin: str | None = None
 
     def preflight(self) -> None:
         if not self._has_binary("vegeta"):
@@ -85,6 +86,14 @@ class VegetaAdapter(ToolAdapter):
         tmo = int(params.get("timeout_sec", 2))
         mw = int(params.get("max_workers", 30000))
 
+        # Ket qua tan cong ghi ra FILE, khong vut vao /dev/null:
+        #   /dev/null => khong co status code, khong co rate that, khong co latency
+        #   cua chinh traffic tan cong. Do la goc re cua bug RIG-SATURATED
+        #   (runner.py phai muon tam rate cua probe legit de dien vao cho nay).
+        # Dung luong: 50.000 rps x 60s = 3 trieu ban ghi ~ 150-180 MB/o. collect()
+        # tong hop xong se XOA file .bin, chi giu ban JSON vai KB.
+        self._result_bin = self._log_path("attack-vegeta.bin")
+
         # cache-busting: query khác nhau MỖI request → không file targets tĩnh nào làm được
         if mode == "cache":
             self.shell = True
@@ -92,14 +101,76 @@ class VegetaAdapter(ToolAdapter):
             gen = (f"while :; do printf 'GET {target}{ep}?rnd=%s%s\\n\\n' "
                    f"$RANDOM $RANDOM; done")
             return (f"{gen} | vegeta attack -lazy -rate={rate} -duration={dwell}s"
-                    f"{ka} -timeout={tmo}s -max-workers={mw} > /dev/null")
+                    f"{ka} -timeout={tmo}s -max-workers={mw} "
+                    f"-output={shlex.quote(self._result_bin)}")
 
         self.shell = False
         tgt = make_targets(mode, target, params.get("endpoints", {}),
                            params.get("get_pct", 70), params.get("post_pct", 30),
                            params.get("body_bytes", 4096))
         return (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
-                f"-duration={dwell}s{ka} -timeout={tmo}s -max-workers={mw} -output=/dev/null")
+                f"-duration={dwell}s{ka} -timeout={tmo}s -max-workers={mw} "
+                f"-output={shlex.quote(self._result_bin)}")
+
+    # ------------------------------------------------------- LOG vai ATTACK
+    def collect(self) -> dict:
+        out = super().collect()
+        rep = self._attack_report()
+        if rep is not None:
+            out["attack_report"] = rep
+        return out
+
+    def _attack_report(self) -> dict | None:
+        """Tong hop file ket qua -> dict, ghi attack-vegeta.json, roi XOA file .bin.
+
+        Tra None khi dry-run hoac khong co file (vd vegeta chet ngay luc khoi dong).
+        """
+        path = getattr(self, "_result_bin", None)
+        if self.dry_run or not path or not os.path.exists(path):
+            return None
+        try:
+            size = os.path.getsize(path)
+            r = subprocess.run(["vegeta", "report", "-type=json", path],
+                               capture_output=True, text=True, check=False)
+            d = json.loads(r.stdout)
+        except (OSError, json.JSONDecodeError, ValueError):
+            return {"error": "parse vegeta attack report fail"}
+        finally:
+            try:
+                os.remove(path)          # 180 MB/o — khong giu lai
+            except OSError:
+                pass
+
+        lat = d.get("latencies", {})
+        codes = {str(k): v for k, v in (d.get("status_codes") or {}).items()}
+
+        def _cls(prefix):
+            return sum(v for k, v in codes.items() if k.startswith(prefix))
+
+        rep = {
+            "requests": d.get("requests"),
+            "rate_achieved": round(d.get("rate", 0), 1),
+            "throughput": round(d.get("throughput", 0), 1),
+            "duration_sec": round(d.get("duration", 0) / 1e9, 2),
+            "success_pct": round(d.get("success", 0) * 100, 2),
+            "status_codes": codes,
+            "c2xx": _cls("2"), "c3xx": _cls("3"),
+            "c4xx": _cls("4"), "c5xx": _cls("5"),
+            "c429": codes.get("429", 0), "c403": codes.get("403", 0),
+            "c503": codes.get("503", 0), "c0": codes.get("0", 0),   # 0 = khong ket noi duoc
+            "latency_ms": {k: round(lat.get(k, 0) / 1e6, 1)
+                           for k in ("mean", "50th", "95th", "99th", "max")},
+            "bytes_in": (d.get("bytes_in") or {}).get("total"),
+            "bytes_out": (d.get("bytes_out") or {}).get("total"),
+            "errors": (d.get("errors") or [])[:10],
+            "raw_bytes": size,
+        }
+        try:
+            with open(self._log_path("attack-vegeta.json"), "w", encoding="utf-8") as f:
+                json.dump(rep, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+        return rep
 
     # ----------------------------------------------------------------- PROBE
     def run_blocking(self, target: str, params: dict) -> dict:

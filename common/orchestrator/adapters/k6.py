@@ -4,12 +4,18 @@ Vì sao k6 cho legit mà vegeta cho attack: chất lượng test False-Positive 
 "người" tới đâu. vegeta phẳng (1 nguồn, 1 URL, không think-time/session) là **proxy yếu**
 → bị chặn CHƯA CHẮC là FP, vì nó vốn trông như bot. k6 có think-time, session, đa UA.
 
-⚠️ RÀNG BUỘC RAM: VU = rps × think_time × 1,5; mỗi VU ≈ 3 MB.
-   500 rps × think 1s → 750 VU ≈ 2,3 GB · think 2s → 1.500 VU ≈ 4,5 GB.
+⚠️ `rate` ở ĐÂY LÀ REQUEST/GIÂY. fleet.js tự quy đổi sang iteration/giây, vì
+   k6 `constant-arrival-rate` đếm ITERATION mà mỗi iteration phát 2 + POST_PCT/100
+   request (POST_PCT=30 → 2,3). Không quy đổi thì RATE=500 bắn ~1.150 rps và
+   measured_legit_rps — MẪU SỐ Capacity Retention của cả 20 kỹ thuật — sai 2,3 lần.
+   Kiểm chứng khi chạy: `rate_achieved` phải ≈ `requested_rate`; lệch >10% là hỏng.
+
+⚠️ RÀNG BUỘC RAM: VU = (rps / 2,3) × think × 1,15 × 1,5; mỗi VU ≈ 3 MB.
+    250 rps × think 1s =   189 VU ≈ 0,6 GB  ✅
+    500 rps × think 1s =   375 VU ≈ 1,1 GB  ✅  ← mức cam kết
+  1.000 rps × think 1s =   751 VU ≈ 2,2 GB  ✅  ← bậc 2,0x, vừa node 4 GB
+    500 rps × think 4s = 1.498 VU ≈ 4,4 GB  ⚠️ cần node 8 GB
    MAX_VUS chặn trần để k6 không OOM TRƯỚC DUT (số đo sẽ thành rác).
-   50 rps × 4s  =   200 VU ≈ 0,6 GB  ✅
-  500 rps × 4s  = 2.000 VU ≈   6 GB  ⚠️ cần node 8GB
-  5k  rps × 4s  = 20.000 VU ≈  60 GB ❌ bất khả thi
 → legit chạy ĐÚNG ở legit_rated_rps (500) — xem techniques/00-legit-baseline/README.md.
 """
 from __future__ import annotations
@@ -40,7 +46,7 @@ class K6Adapter(ToolAdapter):
         dwell = int(params.get("dwell_sec", 60))
         think = float(params.get("think_time_sec", 1))
         max_vus = int(params.get("max_vus", 0) or 0)
-        out = os.path.join(tempfile.gettempdir(), f"k6_{os.getpid()}.json")
+        out = self._log_path("legit-k6.json")   # vao thu muc raw/ cua O DO
         self._summary = out
         return (
             f"k6 run --quiet --summary-export={shlex.quote(out)} "

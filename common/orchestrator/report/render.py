@@ -111,6 +111,25 @@ def capacity_retention(results: list, targets: dict) -> dict:
             "clean_ceiling_rps": clean, "clean_ceiling_source": clean_src}
 
 
+def _alog_sum(recs: list, key: str):
+    """Cong `key` qua moi bao cao tool cua moi lan lap. None neu khong tool nao bao."""
+    vals = [v for r in recs for rep in (r.get("attack", {}).get("attack_log") or [])
+            if isinstance(rep, dict) for v in [rep.get(key)] if v is not None]
+    return sum(vals) if vals else None
+
+
+def _alog_max(recs: list, key: str):
+    vals = [v for r in recs for rep in (r.get("attack", {}).get("attack_log") or [])
+            if isinstance(rep, dict) for v in [rep.get(key)] if v is not None]
+    return max(vals) if vals else None
+
+
+def _series_max(recs: list, key: str):
+    vals = [(r.get("origin_series") or {}).get(key) for r in recs]
+    vals = [v for v in vals if v is not None]
+    return max(vals) if vals else None
+
+
 def aggregate(results: list, bands: dict) -> list:
     groups = defaultdict(list)
     for r in results:
@@ -134,6 +153,19 @@ def aggregate(results: list, bands: dict) -> list:
             "ttm_sec": _med([r["attack"]["ttm_sec"] for r in recs]),
             "ttr_sec": _med([r["recovery"]["ttr_sec"] for r in recs]),
             "tx_pps": _med([r["attack"]["sender_tx_pps"] for r in recs]),
+            # --- log traffic TAN CONG (vegeta report) ---
+            "attack_rate_achieved": _med([r["attack"].get("attack_rate_achieved")
+                                          for r in recs]),
+            "attack_2xx": _alog_sum(recs, "c2xx"),
+            "attack_4xx": _alog_sum(recs, "c4xx"),
+            "attack_5xx": _alog_sum(recs, "c5xx"),
+            "attack_429": _alog_sum(recs, "c429"),
+            "attack_noconn": _alog_sum(recs, "c0"),
+            # --- log nhom low-and-slow (slowhttptest -g) ---
+            "slow_connected_max": _alog_max(recs, "connected_max"),
+            # --- chuoi 1 Hz tu origin ---
+            "origin_concurrent_max": _series_max(recs, "concurrent_max"),
+            "origin_arrived_rate_max": _series_max(recs, "arrived_rate_max"),
             "fail_mode": max(set(modes), key=modes.count) if modes else None,
             "passed": (all(passes) if passes else None),
             "reason": next((e["reason"] for e in evs if e["reason"]), ""),
