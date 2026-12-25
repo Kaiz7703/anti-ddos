@@ -17,11 +17,13 @@ from datetime import datetime, timezone
 from .adapters.hping3 import Hping3Adapter
 from .adapters.k6 import K6Adapter
 from .adapters.scapy_gen import ScapyAdapter
+from .adapters.slow_py import SlowPyAdapter
 from .adapters.slowhttptest import SlowHttpTestAdapter
 from .adapters.vegeta import VegetaAdapter
 from .killswitch import KillSwitch
 from .metrics.collector import VictimSampler, measure_recovery
 from .metrics.origin import OriginCounter, drop_ratio
+from .challenge import DEFAULT_PATTERN, harvest
 from .metrics.origin_sampler import OriginSampler
 from .metrics.prometheus import PrometheusClient
 from .metrics.rig_health import assess
@@ -34,13 +36,14 @@ _ADAPTERS = {
     "hping3": Hping3Adapter,
     "vegeta": VegetaAdapter,
     "slowhttptest": SlowHttpTestAdapter,
+    "slow_py": SlowPyAdapter,
     "scapy": ScapyAdapter,
     "k6": K6Adapter,
 }
 
 
 # L7 adapter cần URL có scheme; L3/L4 adapter cần IP trần.
-_L7_TOOLS = ("vegeta", "slowhttptest", "k6")
+_L7_TOOLS = ("vegeta", "slowhttptest", "slow_py", "k6")
 
 
 def target_for(tool: str, targets: dict) -> str:
@@ -127,7 +130,33 @@ def steps_of(vcfg: dict, scenario: dict, targets: dict, rated: int) -> tuple[lis
     return [0], "none"
 
 
-def _attack_params(vcfg: dict, targets: dict, step, dwell: int, spoof: str | None) -> dict:
+def _challenge_cookie(targets: dict, dry_run: bool) -> str | None:
+    """Bóc cookie thử thách trước mỗi ô đo. None = cổng không bật, hoặc bóc hỏng.
+
+    Bóc hỏng GIỮA đợt là DỮ LIỆU, không phải lỗi: nó nói cổng phát hành đã gãy
+    dưới tải. Vì vậy ở đây chỉ in cảnh báo rồi chạy tiếp, để ô đo ghi lại hậu quả.
+    """
+    cfg = targets.get("challenge") or {}
+    if not cfg.get("enabled"):
+        return None
+    if dry_run:
+        # DRY-RUN không được phát traffic, kể cả 1 request harvest. Trả chuỗi giả
+        # để lệnh in ra có ĐÚNG hình dạng sẽ chạy thật (có dòng Cookie).
+        return "D1N=<harvest-khi-chay-that>"
+
+    r = harvest(cfg.get("url") or targets.get("dut_url"),
+                laddr=targets.get("attacker_laddr"),
+                pattern=cfg.get("cookie_regex") or DEFAULT_PATTERN,
+                insecure=bool(targets.get("tls_insecure", True)))
+    if r.get("cookie"):
+        print(f"  [cookie] {r['cookie']}  (nguồn: {r['source']})")
+    else:
+        print(f"  [cookie] ⚠️  KHÔNG lấy được — {r.get('error')}")
+    return r.get("cookie")
+
+
+def _attack_params(vcfg: dict, targets: dict, step, dwell: int, spoof: str | None,
+                   cookie: str | None = None) -> dict:
     p = dict(vcfg.get("params") or {})
     p.update({
         "step": step,
@@ -135,7 +164,11 @@ def _attack_params(vcfg: dict, targets: dict, step, dwell: int, spoof: str | Non
         "endpoints": targets.get("endpoints", {}),
         "timeout_sec": targets.get("vegeta_timeout_sec", 2),
         "max_workers": targets.get("vegeta_max_workers", 30000),
+        "laddr": targets.get("attacker_laddr"),
+        "tls_insecure": bool(targets.get("tls_insecure", True)),
     })
+    if cookie:
+        p["cookie"] = cookie
     if spoof is not None:
         p.setdefault("spoof", spoof)
     return p
@@ -276,6 +309,10 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
     origin.reset()
     a0 = origin.arrived() or 0
 
+    # Cookie thử thách: lấy MỚI mỗi ô đo. Vừa để chắc chắn còn hạn, vừa để
+    # phát hiện lúc cổng phát hành gãy — đó là một dạng fail-mode riêng.
+    cookie = _challenge_cookie(targets, dry_run)
+
     # ---- dựng (nhiều) adapter tấn công ----
     attacks: list = []
     if vcfg.get("tools"):                       # E1 multi-vector → chạy SONG SONG
@@ -284,10 +321,10 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
             sub_step = (int(float(sub["step_multiple"]) * rated)
                         if "step_multiple" in sub else sub.get("step_pps", "flood"))
             attacks.append((a, _attack_params({"params": sub.get("params")}, targets,
-                                              sub_step, dwell, spoof)))
+                                              sub_step, dwell, spoof, cookie)))
     elif vcfg.get("tool") not in (None, "none"):
         a = make_adapter(vcfg["tool"], dry_run)
-        attacks.append((a, _attack_params(vcfg, targets, step, dwell, spoof)))
+        attacks.append((a, _attack_params(vcfg, targets, step, dwell, spoof, cookie)))
 
     for a, _ in attacks:
         a.set_log_dir(cell_dir)
@@ -351,7 +388,12 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
          "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
          "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
          "post_pct": (targets.get("workload") or {}).get("post_pct", 30),
-         "endpoints": targets.get("endpoints", {})})
+         "endpoints": targets.get("endpoints", {}),
+         # Probe cũng phải mang cookie: k6 KHÔNG chạy JS, vegeta không có jar.
+         # Thiếu nó thì availability đọc ra 0% bất kể có tấn công hay không.
+         "cookie": cookie,
+         "laddr": targets.get("attacker_laddr"),
+         "tls_insecure": bool(targets.get("tls_insecure", True))})
 
     if tx_thread:
         tx_thread.join(timeout=12)
@@ -414,6 +456,7 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
 
     return {
         "vector_id": vcfg["id"],
+        "challenge_cookie": cookie,
         "category": vcfg.get("category"),
         "group": vcfg.get("group"),
         "priority": vcfg.get("priority"),

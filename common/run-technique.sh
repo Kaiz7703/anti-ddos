@@ -11,6 +11,8 @@
 #   RAMP=0.2,0.4    tự đặt bội số ramp (kỹ thuật đơn vị rps)
 #   RAMP_PPS=...    tự đặt ramp pps     (kỹ thuật L3/L4 — RATED KHÔNG áp dụng)
 #   RAMP_SOCKETS=.. tự đặt ramp socket  (kỹ thuật low-and-slow)
+#   DWELL=15        rút ngắn mỗi ô đo (mặc định 60s) — CHỈ cho smoke test
+#   REPEAT=1        số lần lặp mỗi bậc (mặc định 3)  — CHỈ cho smoke test
 #   LIVE=1          BẮN THẬT (mặc định DRY-RUN)
 #   FORMAT=all      md | csv | html | json | all   (mặc định all)
 # ============================================================================
@@ -63,6 +65,19 @@ for key, env in (("ramp_pps", "RAMP_PPS"), ("ramp_sockets", "RAMP_SOCKETS")):
             v[key] = vals
             hit += 1
     print(f">>> {env}: {vals} (áp cho {hit} vector)")
+
+# DWELL/REPEAT: rút ngắn ô đo cho smoke test. KHÔNG dùng cho số đo chính thức —
+# dwell ngắn thì TTM/TTR và p95 đều không đủ mẫu để tin.
+# repeat doc duoc o cap scenario; dwell_sec thi KHONG (runner.py:246 chi doc
+# cap vector roi den targets.yaml) => phai dat len tung vector.
+if os.environ.get("REPEAT", "").strip():
+    base["repeat"] = int(float(os.environ["REPEAT"]))
+    print(f">>> REPEAT: {base['repeat']}")
+if os.environ.get("DWELL", "").strip():
+    d = int(float(os.environ["DWELL"]))
+    for v in base["vectors"]:
+        v["dwell_sec"] = d
+    print(f">>> DWELL: {d} (áp cho {len(base['vectors'])} vector)")
 
 yaml.safe_dump(base, io.open(sys.argv[3], "w", encoding="utf-8"),
                allow_unicode=True, sort_keys=False)

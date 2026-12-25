@@ -9,7 +9,7 @@ vectors:
     category: SLOW
     group: low-and-slow
     priority: P0
-    tool: slowhttptest
+    tool: slow_py            # slow_py: header hoan chinh truoc khi nho giot body => cong CO THE chan. slowhttptest khong gui duoc Cookie.
     params: {vector: slow_post, post_path: /api/post}
     ramp_sockets: [1000, 5000, 10000]
     note: "Phai nham endpoint THAT SU doc body (/api/post). Nham endpoint chi-GET -> ky thuat vo hieu."

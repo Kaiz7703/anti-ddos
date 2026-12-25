@@ -48,12 +48,20 @@ class K6Adapter(ToolAdapter):
         max_vus = int(params.get("max_vus", 0) or 0)
         out = self._log_path("legit-k6.json")   # vao thu muc raw/ cua O DO
         self._summary = out
+        # k6 KHONG thuc thi JS trong response => cookie jar cua no vo dung voi
+        # challenge dat cookie bang document.cookie. Phai tiem thang qua -e COOKIE.
+        cookie = params.get("cookie") or ""
+        # --insecure-skip-tls-verify: DUT dung cert tu ky.
+        tls = (" --insecure-skip-tls-verify"
+               if str(target).startswith("https") and params.get("tls_insecure", True)
+               else "")
         return (
-            f"k6 run --quiet --summary-export={shlex.quote(out)} "
+            f"k6 run --quiet{tls} --summary-export={shlex.quote(out)} "
             f"-e BASE_URL={shlex.quote(target)} "
             f"-e RATE={rate} -e DURATION={dwell}s -e THINK={think} "
             f"-e POST_PCT={int(params.get('post_pct', 30))} "
             f"-e MAX_VUS={max_vus} "
+            f"-e COOKIE={shlex.quote(cookie)} "
             f"{shlex.quote(_SCRIPT)}"
         )
 

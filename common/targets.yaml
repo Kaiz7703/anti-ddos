@@ -29,7 +29,7 @@ dut_profile:
 
   mode: proxy                # proxy | l3-inline
   iface_speed_gbps: 1
-  tls: false
+  tls: true
 
   # --- ĐO THẬT Ở BƯỚC 0 (scripts/00-measure-ceiling.sh) — để null tới khi đo xong ---
   measured_mitigation_rps: null   # trần hấp thụ tấn công thật
@@ -75,7 +75,35 @@ lab:
 # ĐÍCH
 # ============================================================================
 dut: "10.99.1.10"                                  # IP - cho hping3/scapy (L3/L4)
-dut_url: "http://10.99.1.10"                       # URL - cho vegeta/k6/slowhttptest (L7)
+dut_url: "https://test.cyber.com"                  # URL - cho vegeta/k6/slowhttptest (L7)
+tls_insecure: true                                 # cert tự ký ⇒ vegeta -insecure, k6 --insecure-skip-tls-verify
+
+# IP nguồn của generator. null = để kernel tự chọn.
+# ⚠️ Đặt giá trị ⇒ BẮT BUỘC có policy-routing cho IP đó và rp_filter=2, nếu không
+#    gói đi ra interface khác với IP nguồn đã đặt và gói trả về bị kernel vứt câm.
+#    Kiểm: `ip route get <dut> from <laddr>` phải in đúng dev mong muốn.
+attacker_laddr: null
+
+# ============================================================================
+# CỔNG THỬ THÁCH (challenge cookie)
+# ============================================================================
+# DUT đặt cookie bằng JAVASCRIPT trong thân response, KHÔNG bằng header Set-Cookie:
+#   <script>document.cookie="D1N=<32 hex>; expires=Fri, 31 Dec 2099 ...; path=/";
+#           window.location.reload(true);</script>
+# ⇒ `curl -c` ra jar rỗng, và k6 cũng hỏng (có cookie jar nhưng KHÔNG chạy JS).
+# Orchestrator bóc bằng regex rồi tiêm vào cả vegeta lẫn k6.
+# Cookie hết hạn 2099 nhưng vẫn lấy lại mỗi ô đo: rẻ, và bắt được lúc cổng phát
+# hành gãy dưới tải — đó là một fail-mode riêng, không phải lỗi script.
+challenge:
+  enabled: true
+  url: "https://test.cyber.com/health"
+  cookie_regex: 'D1N=[a-f0-9]{32}'
+  # Giá trị KHÔNG đoán được offline: đã loại 30 cách dựng (md5/sha1/sha256/sha512
+  # của IP, host, ngày, mọi thứ tự nối). Nhiều khả năng là HASH(IP + secret) hoặc
+  # token ngẫu nhiên lưu server-side.
+# ⚠️ CHƯA ĐỐI CHIẾU VỚI LAB THẬT (lab thật ở 192.168.10.0/24, không phải 10.99.x.x).
+#    origin_stats_url PHẢI đi THẲNG tới origin, KHÔNG qua DUT — nếu nó cũng vướng
+#    cổng thử thách thì OriginSampler bị chặn và mất toàn bộ chuỗi 1 Hz.
 backend_bypass: "10.99.2.10:8080"                  # đường thẳng tới origin (reference)
 origin_stats_url: "http://10.99.2.10:8080/stats"   # ⭐ đếm arrived → drop-ratio
 origin_reset_url: "http://10.99.2.10:8080/reset"

@@ -46,6 +46,12 @@ class SlowHttpTestAdapter(ToolAdapter):
 
         url = f"{target.rstrip('/')}{path}"
 
+        # slowhttptest KHONG co tuy chon chen header tuy y (-H/-B/-X la co CHON CHE DO).
+        # Im lang bo cookie o day = 16/17 do nham trang challenge. Phai keu to.
+        if params.get("cookie") and vector in ("slow_post", "slow_read"):
+            print(f"  [cảnh báo] slowhttptest KHÔNG gửi được Cookie thử thách ⇒ "
+                  f"'{vector}' sẽ bị cổng chặn. Đổi `tool: slow_py` trong scenario.yaml.")
+
         # -g + -o: slowhttptest tu ghi <prefix>.csv va <prefix>.html, moi giay mot dong:
         #   Seconds, Closed, Pending, Connected, Service Available
         # Day la NGUON LOG DUY NHAT cua nhom low-and-slow — don vi do la SOCKET GIU

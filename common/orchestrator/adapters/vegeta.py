@@ -12,6 +12,7 @@ k6 lo vai legit (xem k6.py).
 hay không. Khi DUT suy giảm, in-flight = rate × latency nổ ra và GENERATOR OOM TRƯỚC DUT.
 """
 from __future__ import annotations
+import hashlib
 import json
 import os
 import shlex
@@ -39,15 +40,25 @@ def make_body(nbytes: int) -> str:
 
 
 def make_targets(mode: str, base_url: str, endpoints: dict,
-                 get_pct: int = 70, post_pct: int = 30, body_bytes: int = 4096) -> str:
-    """Sinh file targets. 'mix' lặp tuần tự theo tỉ lệ (vegeta duyệt round-robin)."""
+                 get_pct: int = 70, post_pct: int = 30, body_bytes: int = 4096,
+                 headers: dict | None = None) -> str:
+    """Sinh file targets. 'mix' lặp tuần tự theo tỉ lệ (vegeta duyệt round-robin).
+
+    `headers`: mỗi cặp thành một dòng `Tên: giá trị` ngay sau dòng request. Đây là
+    cách DUY NHẤT tiêm Cookie thử thách vào vegeta — nó không có cookie jar.
+    Tên file mang hash của header: cookie đổi mỗi ô đo thì file phải đổi theo, nếu
+    không ô sau lặng lẽ dùng lại cookie cũ của ô trước.
+    """
     ep = {k: endpoints.get(k, f"/{k}") for k in ("health", "static", "post", "cache", "slow")}
-    path = _p(f"ddos_tgt_{mode}.txt")
+    hdr = "".join(f"{k}: {v}\n" for k, v in sorted((headers or {}).items()))
+    tag = hashlib.md5(hdr.encode()).hexdigest()[:8] if hdr else "plain"
+    path = _p(f"ddos_tgt_{mode}_{tag}.txt")
     lines: list[str] = []
     body = make_body(body_bytes)
 
-    def get(p):  lines.append(f"GET {base_url}{p}\n")
-    def post(p): lines.append(f"POST {base_url}{p}\nContent-Type: application/json\n@{body}\n")
+    # @body PHẢI là dòng cuối của một target ⇒ header chèn TRƯỚC nó.
+    def get(p):  lines.append(f"GET {base_url}{p}\n{hdr}")
+    def post(p): lines.append(f"POST {base_url}{p}\nContent-Type: application/json\n{hdr}@{body}\n")
 
     if mode == "legit":
         get(ep["health"])
@@ -77,6 +88,18 @@ class VegetaAdapter(ToolAdapter):
         if not self._has_binary("vegeta"):
             raise RuntimeError("vegeta chưa cài (https://github.com/tsenart/vegeta)")
 
+    @staticmethod
+    def _net_flags(target: str, params: dict) -> str:
+        """-insecure: DUT dùng cert tự ký ⇒ thiếu cờ này là chết 100% ở bước verify.
+        -laddr: chọn IP nguồn. Cần policy-routing + rp_filter=2, nếu không gói đi
+        ra interface khác với IP nguồn đã đặt và gói trả về bị kernel vứt."""
+        out = ""
+        if target.startswith("https") and params.get("tls_insecure", True):
+            out += " -insecure"
+        if params.get("laddr"):
+            out += f" -laddr={params['laddr']}"
+        return out
+
     # ---------------------------------------------------------------- ATTACK
     def build_cmd(self, target: str, params: dict) -> str:
         rate = int(params["step"])
@@ -95,21 +118,27 @@ class VegetaAdapter(ToolAdapter):
         self._result_bin = self._log_path("attack-vegeta.bin")
 
         # cache-busting: query khác nhau MỖI request → không file targets tĩnh nào làm được
+        hdrs = dict(params.get("headers") or {})
+        if params.get("cookie"):
+            hdrs["Cookie"] = params["cookie"]
+        net = self._net_flags(target, params)
+
         if mode == "cache":
             self.shell = True
             ep = params.get("endpoints", {}).get("cache", "/cache")
-            gen = (f"while :; do printf 'GET {target}{ep}?rnd=%s%s\\n\\n' "
+            hline = "".join(f"{k}: {v}\\n" for k, v in sorted(hdrs.items()))
+            gen = (f"while :; do printf 'GET {target}{ep}?rnd=%s%s\\n{hline}\\n' "
                    f"$RANDOM $RANDOM; done")
             return (f"{gen} | vegeta attack -lazy -rate={rate} -duration={dwell}s"
-                    f"{ka} -timeout={tmo}s -max-workers={mw} "
+                    f"{ka} -timeout={tmo}s -max-workers={mw}{net} "
                     f"-output={shlex.quote(self._result_bin)}")
 
         self.shell = False
         tgt = make_targets(mode, target, params.get("endpoints", {}),
                            params.get("get_pct", 70), params.get("post_pct", 30),
-                           params.get("body_bytes", 4096))
+                           params.get("body_bytes", 4096), headers=hdrs)
         return (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
-                f"-duration={dwell}s{ka} -timeout={tmo}s -max-workers={mw} "
+                f"-duration={dwell}s{ka} -timeout={tmo}s -max-workers={mw}{net} "
                 f"-output={shlex.quote(self._result_bin)}")
 
     # ------------------------------------------------------- LOG vai ATTACK
@@ -178,11 +207,15 @@ class VegetaAdapter(ToolAdapter):
         rate = int(params.get("rate", 50))
         dwell = int(params.get("dwell_sec", 60))
         tmo = int(params.get("timeout_sec", 3))
-        tgt = make_targets("legit", target, params.get("endpoints", {}))
+        hdrs = dict(params.get("headers") or {})
+        if params.get("cookie"):
+            hdrs["Cookie"] = params["cookie"]
+        tgt = make_targets("legit", target, params.get("endpoints", {}), headers=hdrs)
         out = _p(f"ddos_probe_{os.getpid()}.bin")
         cmd = (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
                f"-duration={dwell}s -keepalive -timeout={tmo}s "
-               f"-max-workers=20000 -output={shlex.quote(out)}")
+               f"-max-workers=20000{self._net_flags(target, params)} "
+               f"-output={shlex.quote(out)}")
         self._last_cmd = cmd
         if self.dry_run:
             print(f"  [DRY-RUN] legit-probe: {cmd}")

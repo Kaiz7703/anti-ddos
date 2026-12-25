@@ -10,7 +10,7 @@ vectors:
     category: SLOW
     group: low-and-slow
     priority: P1
-    tool: slowhttptest
+    tool: slow_py            # slow_py BAT BUOC: request hoan chinh => chac chan qua cong. Khong cookie thi chi doc cham trang challenge ~177B thay vi 64KB.
     params: {vector: slow_read, path: "/static?size=65536"}
     ramp_sockets: [1000, 5000, 10000]
     note: "Lot o day ma chan duoc 15+16 la ket qua PHO BIEN (thieu WriteTimeout). Van phai ghi vao bao cao."

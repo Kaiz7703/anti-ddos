@@ -37,6 +37,7 @@ const ITER_RATE    = Math.max(1, Math.round(RATE / REQ_PER_ITER));
 // MAX_VUS chan tran de k6 khong OOM truoc DUT — dat no khi N2 thieu RAM.
 const ITER_SEC = THINK * (1 + 0.5 * POST_PCT / 100);
 const MAX_VUS = parseInt(__ENV.MAX_VUS || '0');
+const COOKIE  = __ENV.COOKIE || '';
 let VUS = Math.max(10, Math.ceil(ITER_RATE * ITER_SEC * 1.5));
 if (MAX_VUS > 0 && VUS > MAX_VUS) VUS = MAX_VUS;
 
@@ -92,6 +93,10 @@ export default function () {
     'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
     'Connection': 'keep-alive',
   };
+  // Cookie thu thach cua DUT: dat bang document.cookie trong JS, khong phai
+  // header Set-Cookie => cookie jar cua k6 khong bat duoc va k6 khong chay JS.
+  // Orchestrator boc san bang regex roi truyen vao day.
+  if (COOKIE) headers['Cookie'] = COOKIE;
 
   // bước 1 — landing (ai cũng làm)
   classify(http.get(`${BASE}/health`, { headers, timeout: '5s' }));
