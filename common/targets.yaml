@@ -61,20 +61,27 @@ workload:
 # ============================================================================
 lab:
   link_gbps: 1
-  segment_client: "10.99.1.0/24"      # N1, N2, N5 + VIP cua DUT
-  segment_origin: "10.99.2.0/24"      # N3
+  # ⚠️ MẠNG PHẲNG: generator và origin CÙNG /24, không còn tách segment như thiết kế gốc.
+  #    Hệ quả: bypass tới origin thông trực tiếp (tốt cho OriginSampler), nhưng cổng của
+  #    DUT gánh CẢ HAI chặng (nhận từ attacker + nhận từ origin) ⇒ cổng DUT, không phải
+  #    cổng attacker, mới là trần băng thông thật. Xem README.md gốc, mục Topology.
+  segment_client: "192.168.10.0/24"
+  segment_origin: "192.168.10.0/24"   # cùng segment — xem cảnh báo trên
   nodes:
-    n1_generator:  {ip: "10.99.1.11", role: "vegeta #1 (L7, 31.250 rps)",    cpu: null, ram_gb: null}
-    n4_generator2: {ip: "10.99.1.14", role: "vegeta #2 (L7, 31.250 rps)",    cpu: null, ram_gb: null}
-    n5_packet:     {ip: "10.99.1.12", role: "hping3 HOAC slowhttptest",      cpu: null, ram_gb: null}
-    n2_controller: {ip: "10.99.1.13", role: "main.py + k6 + prometheus",     cpu: null, ram_gb: null}
-    n3_origin:     {ip: "10.99.2.10", role: "origin.go + node_exporter",     cpu: null, ram_gb: null}
+    n1_generator:  {ip: "192.168.10.133", role: "vegeta + k6 + main.py (L7)", cpu: null, ram_gb: null}
+    n3_origin:     {ip: "192.168.10.102", role: "origin.go :8080",            cpu: null, ram_gb: null}
+    # Chưa dùng trong đợt L7 một máy. Điền khi mở rộng nhiều nguồn.
+    n4_generator2: {ip: null, role: "vegeta #2",                cpu: null, ram_gb: null}
+    n5_packet:     {ip: null, role: "hping3 (L3/L4, chưa test)", cpu: null, ram_gb: null}
+    n2_controller: {ip: null, role: "prometheus (chưa dựng)",    cpu: null, ram_gb: null}
   # cpu/ram_gb = null ⇒ CHUA DIEN. Dien so that truoc khi tin bang headroom o README.md goc.
 
 # ============================================================================
 # ĐÍCH
 # ============================================================================
-dut: "10.99.1.10"                                  # IP - cho hping3/scapy (L3/L4)
+# IP của DUT — chỉ dùng cho hping3/scapy (L3/L4), KHÔNG dùng ở đợt L7 này.
+# Lấy bằng: getent hosts test.cyber.com
+dut: null
 dut_url: "https://test.cyber.com"                  # URL - cho vegeta/k6/slowhttptest (L7)
 tls_insecure: true                                 # cert tự ký ⇒ vegeta -insecure, k6 --insecure-skip-tls-verify
 
@@ -82,7 +89,9 @@ tls_insecure: true                                 # cert tự ký ⇒ vegeta -i
 # ⚠️ Đặt giá trị ⇒ BẮT BUỘC có policy-routing cho IP đó và rp_filter=2, nếu không
 #    gói đi ra interface khác với IP nguồn đã đặt và gói trả về bị kernel vứt câm.
 #    Kiểm: `ip route get <dut> from <laddr>` phải in đúng dev mong muốn.
-attacker_laddr: null
+# Máy chạy hiện chỉ có một IP ⇒ giá trị này là no-op và KHÔNG cần policy-routing.
+# Chỉ thành bắt buộc (kèm rp_filter=2) khi dùng nhiều interface hoặc IP alias.
+attacker_laddr: "192.168.10.133"
 
 # ============================================================================
 # CỔNG THỬ THÁCH (challenge cookie)
@@ -101,12 +110,12 @@ challenge:
   # Giá trị KHÔNG đoán được offline: đã loại 30 cách dựng (md5/sha1/sha256/sha512
   # của IP, host, ngày, mọi thứ tự nối). Nhiều khả năng là HASH(IP + secret) hoặc
   # token ngẫu nhiên lưu server-side.
-# ⚠️ CHƯA ĐỐI CHIẾU VỚI LAB THẬT (lab thật ở 192.168.10.0/24, không phải 10.99.x.x).
-#    origin_stats_url PHẢI đi THẲNG tới origin, KHÔNG qua DUT — nếu nó cũng vướng
-#    cổng thử thách thì OriginSampler bị chặn và mất toàn bộ chuỗi 1 Hz.
-backend_bypass: "10.99.2.10:8080"                  # đường thẳng tới origin (reference)
-origin_stats_url: "http://10.99.2.10:8080/stats"   # ⭐ đếm arrived → drop-ratio
-origin_reset_url: "http://10.99.2.10:8080/reset"
+# ⭐ Ba URL dưới PHẢI đi THẲNG tới origin, KHÔNG qua DUT. Nếu chúng đi qua
+#    test.cyber.com thì cũng vướng cổng thử thách và OriginSampler mất sạch chuỗi 1 Hz.
+#    Generator (.133) và origin (.102) cùng /24 nên đường này thông trực tiếp.
+backend_bypass: "192.168.10.102:8080"
+origin_stats_url: "http://192.168.10.102:8080/stats"   # ⭐ đếm arrived → drop-ratio
+origin_reset_url: "http://192.168.10.102:8080/reset"
 
 endpoints:
   health:   "/health"        # legit probe + blackbox (nhẹ nhất)
@@ -118,10 +127,12 @@ endpoints:
 # ============================================================================
 # ATTACKER
 # ============================================================================
-attacker_iface: "eth0"
+attacker_iface: "eth0"   # ⚠️ đổi nếu interface thật tên khác (ip -br addr)
 nic_ceiling_pps: null        # ← điền từ Bước 0 §4, đừng tin số danh nghĩa
 origin_ceiling_rps: null     # ← điền từ Bước 0 §1
-ip_alias_count: 48           # = peak_cps / 1.075 (64.511 port ÷ 60s TIME_WAIT)
+ip_alias_count: 1            # đợt này một nguồn. Tăng khi orchestrator hỗ trợ đa nguồn.
+# ⚠️ prep-attacker.sh cấp alias .20→.43. Trên 192.168.10.0/24 là mạng THẬT có máy khác
+#    ⇒ PHẢI chọn dải trống, nếu không sẽ xung đột IP với host đang chạy.
 # A4 CPS flood ở 1.0× = 50.000 CPS ⇒ 50.000/1.075 = 47 alias. Chia đôi cho 2
 # generator: 24 alias mỗi node (prep-attacker.sh <iface> 24 <prefix-segment-client>).
 

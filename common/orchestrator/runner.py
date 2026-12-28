@@ -45,6 +45,12 @@ _ADAPTERS = {
 # L7 adapter cần URL có scheme; L3/L4 adapter cần IP trần.
 _L7_TOOLS = ("vegeta", "slowhttptest", "slow_py", "k6")
 
+# NO_LEGIT=1 → bỏ hẳn traffic hợp lệ (baseline + probe mỗi ô). Dùng cho lượt chạy
+# đầu: không cần cài k6, chỉ đo xem tấn công lọt qua DUT bao nhiêu (origin /stats).
+# ĐÁNH ĐỔI: không có availability ⇒ không có Capacity Retention, không có pass/fail
+# theo pass_bands, fail_mode = "unknown". Chỉ dùng để thông đường, không ra số báo cáo.
+_NO_LEGIT = os.environ.get("NO_LEGIT", "").strip() not in ("", "0", "false", "no")
+
 
 def target_for(tool: str, targets: dict) -> str:
     """vegeta/slowhttptest/k6 -> 'http://10.99.1.10'; hping3/scapy -> '10.99.1.10'."""
@@ -252,13 +258,26 @@ def _run_vector(vcfg, scenario, targets, rated, legit, legit_rate,
     astop_cfg = scenario.get("adaptive_stop", {})
 
     # BASELINE một lần cho mỗi vector (legit khi KHÔNG tấn công)
-    print("  [baseline] legit không tấn công…")
-    baseline = legit.run_blocking(
-        targets["dut_url"],
-        {"rate": legit_rate, "dwell_sec": min(dwell, 15),
-         "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
-         "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
-         "endpoints": targets.get("endpoints", {})})
+    if _NO_LEGIT:
+        print("  [baseline] BỎ QUA (NO_LEGIT=1)")
+        baseline = {"skipped": "NO_LEGIT=1"}
+    else:
+        print("  [baseline] legit không tấn công…")
+        # Baseline PHẢI mang cookie y như các ô đo. Thiếu nó thì mọi request
+        # baseline dừng ở cổng thử thách: cổng trả 200 + trang JS ~177 byte,
+        # không chạm origin. Hệ quả là p95 baseline thấp giả tạo => p95_inflation
+        # của MỌI ô đo bị thổi phồng, và tử số của Capacity Retention lấy từ một
+        # phép đo không hợp lệ.
+        baseline_cookie = _challenge_cookie(targets, dry_run)
+        baseline = legit.run_blocking(
+            targets["dut_url"],
+            {"rate": legit_rate, "dwell_sec": min(dwell, 15),
+             "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
+             "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
+             "endpoints": targets.get("endpoints", {}),
+             "cookie": baseline_cookie,
+             "laddr": targets.get("attacker_laddr"),
+             "tls_insecure": bool(targets.get("tls_insecure", True))})
 
     out = []
     for spoof in spoofs:
@@ -382,18 +401,27 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
         tx_thread.start()
 
     # ---- ĐO: legit probe blocking = khung thời gian của ô ----
-    probe = legit.run_blocking(
-        targets["dut_url"],
-        {"rate": cell_legit_rate, "dwell_sec": dwell,
-         "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
-         "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
-         "post_pct": (targets.get("workload") or {}).get("post_pct", 30),
-         "endpoints": targets.get("endpoints", {}),
-         # Probe cũng phải mang cookie: k6 KHÔNG chạy JS, vegeta không có jar.
-         # Thiếu nó thì availability đọc ra 0% bất kể có tấn công hay không.
-         "cookie": cookie,
-         "laddr": targets.get("attacker_laddr"),
-         "tls_insecure": bool(targets.get("tls_insecure", True))})
+    # NO_LEGIT=1: chạy tấn công trần, không cần k6. Mất availability/FPR/Capacity
+    # Retention; còn lại arrived/sent từ /stats của origin ⇒ vẫn trả lời được
+    # "bao nhiêu request tấn công lọt qua DUT". Probe chính là thứ giữ nhịp cho ô
+    # đo, nên bỏ nó thì phải tự ngủ đủ dwell, nếu không tấn công vừa bật đã tắt.
+    if _NO_LEGIT:
+        probe = {"skipped": "NO_LEGIT=1"}
+        if not dry_run:
+            time.sleep(dwell)
+    else:
+        probe = legit.run_blocking(
+            targets["dut_url"],
+            {"rate": cell_legit_rate, "dwell_sec": dwell,
+             "think_time_sec": (scenario.get("legit") or {}).get("think_time_sec", 1),
+             "max_vus": (scenario.get("legit") or {}).get("max_vus", 0),
+             "post_pct": (targets.get("workload") or {}).get("post_pct", 30),
+             "endpoints": targets.get("endpoints", {}),
+             # Probe cũng phải mang cookie: k6 KHÔNG chạy JS, vegeta không có jar.
+             # Thiếu nó thì availability đọc ra 0% bất kể có tấn công hay không.
+             "cookie": cookie,
+             "laddr": targets.get("attacker_laddr"),
+             "tls_insecure": bool(targets.get("tls_insecure", True))})
 
     if tx_thread:
         tx_thread.join(timeout=12)

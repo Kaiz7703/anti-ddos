@@ -80,8 +80,19 @@ function classify(res) {
   if (res.status === 403) { c403.add(1);     blocked.add(1); return; }
   if (res.status === 429) { c429.add(1);     blocked.add(1); return; }
   if (res.status === 503) { c503.add(1);     blocked.add(1); return; }
-  // challenge của WAF: 200 nhưng body là trang JS challenge
-  if (res.status === 200 && /captcha|challenge|cf-browser/i.test(res.body || '')) {
+  // Challenge của WAF: 200 nhưng body là trang JS challenge, KHÔNG phải nội dung
+  // origin. Phải đếm là BỊ CHẶN — nếu không, cổng thử thách trả 200 sẽ được tính
+  // là phục vụ thành công và availability đọc ra 100% trong khi không một request
+  // nào chạm tới origin.
+  //
+  // `document.cookie` bắt đúng cổng của DUT này (D1N): body là
+  //   <script>document.cookie="D1N=…";window.location.reload(true);</script>
+  // không chứa chữ "captcha"/"challenge" nào nên ba mẫu cũ KHÔNG khớp.
+  // Origin (origin.go) chỉ trả `ok`, payload A-Z, hoặc JSON — không bao giờ trả
+  // HTML có JS, nên mẫu này không thể dương tính giả.
+  if (res.status === 200 &&
+      /captcha|challenge|cf-browser|document\.cookie|window\.location\.reload/i
+        .test(res.body || '')) {
     blocked.add(1);
   }
 }

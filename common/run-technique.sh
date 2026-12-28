@@ -13,6 +13,10 @@
 #   RAMP_SOCKETS=.. tự đặt ramp socket  (kỹ thuật low-and-slow)
 #   DWELL=15        rút ngắn mỗi ô đo (mặc định 60s) — CHỈ cho smoke test
 #   REPEAT=1        số lần lặp mỗi bậc (mặc định 3)  — CHỈ cho smoke test
+#   NO_LEGIT=1      bỏ hẳn traffic hợp lệ (baseline + probe) ⇒ KHÔNG cần cài k6.
+#                   Chỉ đo tấn công lọt qua DUT bao nhiêu (origin /stats).
+#                   MẤT availability, Capacity Retention và pass/fail.
+#                   Dùng để thông đường lượt đầu, KHÔNG dùng ra số báo cáo.
 #   LIVE=1          BẮN THẬT (mặc định DRY-RUN)
 #   FORMAT=all      md | csv | html | json | all   (mặc định all)
 # ============================================================================
