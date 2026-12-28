@@ -19,6 +19,7 @@ import shlex
 import subprocess
 import tempfile
 
+from .. import browser
 from .base import ToolAdapter
 
 _TMP = tempfile.gettempdir()
@@ -41,24 +42,37 @@ def make_body(nbytes: int) -> str:
 
 def make_targets(mode: str, base_url: str, endpoints: dict,
                  get_pct: int = 70, post_pct: int = 30, body_bytes: int = 4096,
-                 headers: dict | None = None) -> str:
+                 headers: dict | None = None,
+                 header_sets: list[dict] | None = None) -> str:
     """Sinh file targets. 'mix' lặp tuần tự theo tỉ lệ (vegeta duyệt round-robin).
 
     `headers`: mỗi cặp thành một dòng `Tên: giá trị` ngay sau dòng request. Đây là
     cách DUY NHẤT tiêm Cookie thử thách vào vegeta — nó không có cookie jar.
     Tên file mang hash của header: cookie đổi mỗi ô đo thì file phải đổi theo, nếu
     không ô sau lặng lẽ dùng lại cookie cũ của ô trước.
+
+    `header_sets`: NHIỀU bộ header. Mỗi target logic được phát thành từng ấy dòng,
+    mỗi dòng một bộ. vegeta duyệt file round-robin nên đây là cách xoay User-Agent
+    — một file một dòng thì cả 50.000 rps mang đúng một UA, và đó là dấu vân tay
+    tĩnh để DUT chặn sạch bằng một luật, xem common/orchestrator/browser.py.
+    Tỉ lệ get_pct/post_pct giữ nguyên vì mọi target đều nhân cùng một hệ số.
     """
     ep = {k: endpoints.get(k, f"/{k}") for k in ("health", "static", "post", "cache", "slow")}
-    hdr = "".join(f"{k}: {v}\n" for k, v in sorted((headers or {}).items()))
-    tag = hashlib.md5(hdr.encode()).hexdigest()[:8] if hdr else "plain"
+    sets = header_sets or [headers or {}]
+    hdrs = ["".join(f"{k}: {v}\n" for k, v in sorted(h.items())) for h in sets]
+    tag = hashlib.md5("\x00".join(hdrs).encode()).hexdigest()[:8] if any(hdrs) else "plain"
     path = _p(f"ddos_tgt_{mode}_{tag}.txt")
     lines: list[str] = []
     body = make_body(body_bytes)
 
     # @body PHẢI là dòng cuối của một target ⇒ header chèn TRƯỚC nó.
-    def get(p):  lines.append(f"GET {base_url}{p}\n{hdr}")
-    def post(p): lines.append(f"POST {base_url}{p}\nContent-Type: application/json\n{hdr}@{body}\n")
+    def get(p):
+        for hdr in hdrs:
+            lines.append(f"GET {base_url}{p}\n{hdr}")
+
+    def post(p):
+        for hdr in hdrs:
+            lines.append(f"POST {base_url}{p}\nContent-Type: application/json\n{hdr}@{body}\n")
 
     if mode == "legit":
         get(ep["health"])
@@ -117,16 +131,27 @@ class VegetaAdapter(ToolAdapter):
         # tong hop xong se XOA file .bin, chi giu ban JSON vai KB.
         self._result_bin = self._log_path("attack-vegeta.bin")
 
-        # cache-busting: query khác nhau MỖI request → không file targets tĩnh nào làm được
-        hdrs = dict(params.get("headers") or {})
-        if params.get("cookie"):
-            hdrs["Cookie"] = params["cookie"]
+        # Header giống trình duyệt, XOAY UA, dùng CHUNG bộ với fleet.js. Tắt bằng
+        # `browser_headers: false` trong scenario khi muốn đo riêng dấu vân tay
+        # vegeta trần. Xem common/orchestrator/browser.py để biết vì sao mặc
+        # định là bật.
+        extra = dict(params.get("headers") or {})
+        cookie = params.get("cookie") or None
+        if params.get("browser_headers", True):
+            sets = browser.variants(cookie, extra)
+        else:
+            h = dict(extra)
+            if cookie:
+                h["Cookie"] = cookie
+            sets = [h]
         net = self._net_flags(target, params)
 
         if mode == "cache":
             self.shell = True
             ep = params.get("endpoints", {}).get("cache", "/cache")
-            hline = "".join(f"{k}: {v}\\n" for k, v in sorted(hdrs.items()))
+            # Pipe shell phát một dòng mỗi vòng nên KHÔNG xoay vòng được như file
+            # targets: lấy bộ đầu tiên. Cache-busting vốn đã biến thiên ở query.
+            hline = "".join(f"{k}: {v}\\n" for k, v in sorted(sets[0].items()))
             gen = (f"while :; do printf 'GET {target}{ep}?rnd=%s%s\\n{hline}\\n' "
                    f"$RANDOM $RANDOM; done")
             return (f"{gen} | vegeta attack -lazy -rate={rate} -duration={dwell}s"
@@ -136,7 +161,7 @@ class VegetaAdapter(ToolAdapter):
         self.shell = False
         tgt = make_targets(mode, target, params.get("endpoints", {}),
                            params.get("get_pct", 70), params.get("post_pct", 30),
-                           params.get("body_bytes", 4096), headers=hdrs)
+                           params.get("body_bytes", 4096), header_sets=sets)
         return (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
                 f"-duration={dwell}s{ka} -timeout={tmo}s -max-workers={mw}{net} "
                 f"-output={shlex.quote(self._result_bin)}")
@@ -207,10 +232,13 @@ class VegetaAdapter(ToolAdapter):
         rate = int(params.get("rate", 50))
         dwell = int(params.get("dwell_sec", 60))
         tmo = int(params.get("timeout_sec", 3))
-        hdrs = dict(params.get("headers") or {})
-        if params.get("cookie"):
-            hdrs["Cookie"] = params["cookie"]
-        tgt = make_targets("legit", target, params.get("endpoints", {}), headers=hdrs)
+        # Probe này ĐANG ĐÓNG VAI legit, nên bắt buộc mang header trình duyệt:
+        # nếu nó gửi UA Go-http-client thì DUT chặn nó bằng luật UA và FPR đọc ra
+        # 100% oan cho DUT. Luôn bật, không theo cờ browser_headers của tấn công.
+        sets = browser.variants(params.get("cookie") or None,
+                                dict(params.get("headers") or {}))
+        tgt = make_targets("legit", target, params.get("endpoints", {}),
+                           header_sets=sets)
         out = _p(f"ddos_probe_{os.getpid()}.bin")
         cmd = (f"vegeta attack -targets={shlex.quote(tgt)} -rate={rate} "
                f"-duration={dwell}s -keepalive -timeout={tmo}s "
