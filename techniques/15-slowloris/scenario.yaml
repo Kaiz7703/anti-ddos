@@ -11,6 +11,9 @@ vectors:
     priority: P0
     tool: slowhttptest       # GIU slowhttptest: header khong bao gio hoan chinh
                          # => request chua toi tang kiem cookie. Khong can Cookie.
-    params: {vector: slowloris, path: /health}
+    # interval_sec PHAI < header-timeout cua DUT. Mac dinh 10s qua cham:
+    # do o 28k socket cho connected_max ~2000 = 500 conn/s x ~4s tuoi tho,
+    # tuc ket noi chet truoc giot dau tien. Do lai bang --conns 1 neu doi DUT.
+    params: {vector: slowloris, path: /health, interval_sec: 2}
     ramp_sockets: [1000, 5000, 10000]
     note: "10.000 socket ≈ 100 MB RAM, <1 core tren N5. Can ulimit -n >= 65535."

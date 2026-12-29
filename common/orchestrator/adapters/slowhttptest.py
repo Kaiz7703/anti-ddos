@@ -62,7 +62,11 @@ class SlowHttpTestAdapter(ToolAdapter):
         return (
             f"slowhttptest {self.MODES[vector]} "
             f"-c {conns} "          # số kết nối đồng thời
-            f"-i 10 "               # giãn cách gửi dữ liệu tiếp (giây)
+            # PHAI nho hon header-timeout cua DUT, neu khong moi ket noi chet
+            # TRUOC khi kip gui giot dau tien va ky thuat thanh churn ket noi
+            # thuan tuy. Do tuoi tho bang --conns 1 roi dat interval_sec duoi no.
+            # Cung ten tham so voi slow_py de hai adapter dung chung scenario.
+            f"-i {int(params.get('interval_sec', 10))} "   # giãn cách nhỏ giọt (giây)
             f"-r {min(conns, 500)} " # tốc độ mở kết nối (conn/s)
             f"-t {method} "
             f"-u {shlex.quote(url)} "
