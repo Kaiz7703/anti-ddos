@@ -18,18 +18,21 @@ class VictimSampler(threading.Thread):
         super().__init__(daemon=True)
         self.prom = prom
         self.poll_sec = poll_sec
-        self._stop = threading.Event()
+        # KHONG dat ten la _stop: Thread._stop() la phuong thuc noi bo cua
+        # threading, join() goi no qua _wait_for_tstate_lock(). Gan de len bang
+        # mot Event lam join() nem TypeError: 'Event' object is not callable.
+        self._stop_evt = threading.Event()
         self.series: list[tuple[float, bool | None]] = []  # (elapsed, healthy)
         self._t0 = 0.0
 
     def run(self):
         self._t0 = time.time()
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
             self.series.append((time.time() - self._t0, self.prom.is_healthy()))
-            self._stop.wait(self.poll_sec)
+            self._stop_evt.wait(self.poll_sec)
 
     def stop(self):
-        self._stop.set()
+        self._stop_evt.set()
 
     def ttm_sec(self) -> float | None:
         """Thời điểm đầu tiên healthy sau khi từng unhealthy. 0 nếu không hề gián đoạn."""

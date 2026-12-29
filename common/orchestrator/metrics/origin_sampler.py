@@ -41,20 +41,23 @@ class OriginSampler(threading.Thread):
         self.origin = origin
         self.poll_sec = poll_sec
         self.samples: list[dict] = []
-        self._stop = threading.Event()
+        # KHONG dat ten la _stop: Thread._stop() la phuong thuc noi bo cua
+        # threading, join() goi no qua _wait_for_tstate_lock(). Gan de len bang
+        # mot Event lam join() nem TypeError: 'Event' object is not callable.
+        self._stop_evt = threading.Event()
 
     def run(self) -> None:
         t0 = time.time()
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
             snap = self.origin.snapshot()
             if snap:
                 row = {"t": round(time.time() - t0, 2)}
                 row.update({k: snap.get(k) for k in FIELDS})
                 self.samples.append(row)
-            self._stop.wait(self.poll_sec)
+            self._stop_evt.wait(self.poll_sec)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_evt.set()
 
     # ------------------------------------------------------------------ xuất
     def to_csv(self) -> str:
