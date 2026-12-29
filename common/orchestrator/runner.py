@@ -377,18 +377,30 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
                 return
             for a, p in attacks:
                 a.start(target_for(a.name, targets), p)
-            time.sleep(int(pattern.get("on_sec", 10)))
-            for a, _ in attacks:
-                a.stop()
-            time.sleep(int(pattern.get("off_sec", 10)))
+            # wait() tra True NGAY khi bi dung. time.sleep() truoc day ngu cho het
+            # on_sec roi moi nhan ra, nen Ctrl-C giua pha BAT phai cho toi 10s moi
+            # tat duoc tai. finally bao dam adapter luon dung du wait co nem loi.
+            try:
+                stopped = pulse_stop.wait(int(pattern.get("on_sec", 10)))
+            finally:
+                for a, _ in attacks:
+                    a.stop()
+            if stopped or pulse_stop.wait(int(pattern.get("off_sec", 10))):
+                return
 
     pulse_thread = None
+    # Kill-switch phai nam adapter o CA HAI nhanh. Truoc day chi nhanh else dang
+    # ky, nen Ctrl-C giua luc pulse wave dang chay se thoat tien trinh Python ma
+    # DE LAI vegeta chay mo coi — dung ky thuat co cuong do cao nhat trong bo.
+    # Teardown o cuoi _run_cell da goi ks.unregister() cho moi adapter, chung to
+    # viec thieu register o day la sot chu khong phai co y.
+    for a, _p in attacks:
+        ks.register(a)
     if pattern and attacks:
         pulse_thread = threading.Thread(target=_pulse, daemon=True)
         pulse_thread.start()
     else:
         for a, p in attacks:
-            ks.register(a)
             a.start(target_for(a.name, targets), p)
 
     if sampler:
