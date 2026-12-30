@@ -49,17 +49,9 @@ class OriginSampler(threading.Thread):
     def run(self) -> None:
         t0 = time.time()
         while not self._stop_evt.is_set():
-            # Do luon THOI GIAN lay mau. /stats la handler re nhat cua origin, nen
-            # probe_ms tang len co nghia la chinh origin dang nghen (goroutine doi
-            # lich, GC, hoac NIC bao hoa) — KHONG phai do endpoint nang.
-            # Day la cach phan biet "DUT cham" voi "origin cham" ma khong can
-            # dung them cong cu nao: do qua DUT thi probe_ms van di thang toi
-            # origin, bo qua DUT hoan toan.
-            t_req = time.perf_counter()
             snap = self.origin.snapshot()
-            probe_ms = round((time.perf_counter() - t_req) * 1000, 2)
             if snap:
-                row = {"t": round(time.time() - t0, 2), "probe_ms": probe_ms}
+                row = {"t": round(time.time() - t0, 2)}
                 row.update({k: snap.get(k) for k in FIELDS})
                 self.samples.append(row)
             self._stop_evt.wait(self.poll_sec)
@@ -70,9 +62,9 @@ class OriginSampler(threading.Thread):
     # ------------------------------------------------------------------ xuất
     def to_csv(self) -> str:
         buf = io.StringIO()
-        buf.write("t,probe_ms," + ",".join(FIELDS) + "\n")
+        buf.write("t," + ",".join(FIELDS) + "\n")
         for s in self.samples:
-            buf.write(f"{s['t']},{s.get('probe_ms', '')}," +
+            buf.write(str(s["t"]) + "," +
                       ",".join("" if s.get(k) is None else str(s[k]) for k in FIELDS) + "\n")
         return buf.getvalue()
 
@@ -87,7 +79,6 @@ class OriginSampler(threading.Thread):
 
         rates = _delta_rate(self.samples, "total")
         conc = [s["concurrent"] for s in self.samples if s.get("concurrent") is not None]
-        pms = [s["probe_ms"] for s in self.samples if s.get("probe_ms") is not None]
         return {
             "samples": len(self.samples),
             "poll_sec": self.poll_sec,
@@ -100,10 +91,6 @@ class OriginSampler(threading.Thread):
             "concurrent_mean": round(sum(conc) / len(conc), 1) if conc else None,
             "concurrent_series": conc,
             "peak_concurrent": _max("peak_concurrent"),
-            # ⭐ do tre CUA CHINH ORIGIN, do thang khong qua DUT
-            "probe_ms_mean": (round(sum(pms) / len(pms), 2) if pms else None),
-            "probe_ms_max": (max(pms) if pms else None),
-            "probe_ms_series": pms,
             # giây đầu tiên origin nhận được request — 0 nghĩa là rò ngay lập tức
             "first_arrival_sec": next(
                 (s["t"] for s in self.samples if (s.get("total") or 0) > 0), None),
