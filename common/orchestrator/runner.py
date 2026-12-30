@@ -51,6 +51,16 @@ _L7_TOOLS = ("vegeta", "slowhttptest", "slow_py", "k6")
 # theo pass_bands, fail_mode = "unknown". Chỉ dùng để thông đường, không ra số báo cáo.
 _NO_LEGIT = os.environ.get("NO_LEGIT", "").strip() not in ("", "0", "false", "no")
 
+# NO_RESET=1 → KHONG goi /reset cua origin truoc moi o do. Bat buoc khi chay
+# NHIEU MAY generator cung luc: moi lan mot may reset la no xoa sach bo dem cua
+# cac may khac dang do do.
+# An toan vi phep do von da la HIEU SO: a0 chup truoc khi ban, arrived = a1 - a0.
+# /reset chi la lop lam sach cho de doc, khong phai co so cua phep tinh.
+# LUU Y: voi nhieu may, a1-a0 cua MOI may deu bang TONG cua tat ca cac may,
+# khong phai phan rieng cua may do. Muon tach rieng thi phan endpoint (xem
+# README) hoac dem theo header o origin.
+_NO_RESET = os.environ.get("NO_RESET", "").strip() not in ("", "0", "false", "no")
+
 
 def target_for(tool: str, targets: dict) -> str:
     """vegeta/slowhttptest/k6 -> 'http://10.99.1.10'; hping3/scapy -> '10.99.1.10'."""
@@ -325,7 +335,12 @@ def _run_cell(vcfg, targets, rated, legit, legit_rate, prom, origin, ks, dry_run
     if prom.cfg.get("health_query") and prom.is_healthy() is False:
         ks.trip("backend không healthy TRƯỚC khi bắn (dừng an toàn)")
 
-    origin.reset()
+    if _NO_RESET:
+        if origin.enabled:
+            print("  [origin] KHÔNG reset (NO_RESET=1) — đo bằng hiệu số a1−a0.")
+            print("           Nhiều máy chạy cùng lúc: số này là TỔNG của mọi máy.")
+    else:
+        origin.reset()
     a0 = origin.arrived() or 0
 
     # Cookie thử thách: lấy MỚI mỗi ô đo. Vừa để chắc chắn còn hạn, vừa để
